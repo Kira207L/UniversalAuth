@@ -22,9 +22,8 @@ public class CapsuleGeometryTest {
         assertTrue("indicator inside horizontally", Math.abs(l.dotsU) + l.glyphR <= l.halfW - margin);
         assertTrue("glyph inside vertically (bottom)", l.glyphV + l.glyphR <= l.depth - margin);
         assertTrue("glyph inside vertically (top)", l.glyphV - l.glyphR >= margin);
-        assertTrue("compact: total width under 130dp", l.halfW * 2f <= 130f * D);
-        assertEquals(0f, l.glyphU, 0f);
-        assertTrue(l.glyphV - l.glyphR > 36 * D);
+        assertTrue(l.glyphU - l.glyphR > 7 * D);
+        assertTrue(l.depth <= 38f * D);
         assertEquals(1.0, l.contentAlpha, 1e-6);
     }
 
@@ -54,8 +53,8 @@ public class CapsuleGeometryTest {
     public void giantNotchIsClampedSoPillStaysCompact() {
         CapsuleGeometry.Layout l = new CapsuleGeometry.Layout();
         CapsuleGeometry.layout(l, 1f, 900f * D, 30f * D, D);
-        // عرض الحبّة = فتحة مقيّدة (140dp) + 2×(فجوة 8 + أيقونة 21 + حشوة 11) = 220dp كحدّ أقصى، لا 900dp
-        assertTrue(l.halfW * 2f <= (CapsuleGeometry.MAX_HOLE_LEN_DP + 81f) * D);
+        // Even extra-wide display cutouts are bounded.
+        assertTrue(l.halfW * 2f <= (CapsuleGeometry.MAX_HOLE_LEN_DP + 113f) * D);
     }
 
     @Test
@@ -90,6 +89,23 @@ public class CapsuleGeometryTest {
         assertNull(CapsuleGeometry.fromCutouts(new int[][]{{300, 1000, 400, 1100}}, 1080, 2400));
         assertNull(CapsuleGeometry.fromCutouts(null, 1080, 2400));
         assertNull(CapsuleGeometry.fromCutouts(new int[][]{}, 1080, 2400));
+    }
+
+    @Test
+    public void tabA7FollowsLongEdgeEvenAtHalfTurns() {
+        int[] expected = {1, 0, 3, 2};
+        for (int i = 0; i < 4; i++) {
+            int w = (i % 2 == 0) ? 1200 : 2000;
+            int h = 3200 - w;
+            int edge = CapsuleGeometry.naturalEdge("SM-T505N", "", w, h, i);
+            assertEquals(expected[i], CapsuleGeometry.rotatedEdge(edge, i));
+            assertEquals(0, CapsuleGeometry.naturalEdge("SM-T505N", "", h, w, i));
+            assertEquals(0, CapsuleGeometry.naturalEdge("Phone", "", w, h, i));
+        }
+        CapsuleGeometry.Layout l = new CapsuleGeometry.Layout();
+        CapsuleGeometry.layout(l, 1f, 0, 0, D);
+        assertTrue(l.halfW * 2 >= l.depth * 4);
+        assertEquals(0f, l.glyphU, 0f);
     }
 
     @Test

@@ -48,7 +48,6 @@ public class VerifySessionTest {
         for (int f = 0; f < maxFrames; f++) {
             long t = t0 + f * stepMs;
             s.onFrame(t);
-            s.onFaceSeen(t);
             float nose = 0.040f + 0.0007f * f;
             VerifySession.Outcome o = s.onGoodFrame(t, near(b, 100 + f, 0.01f), nose, p);
             if (o == VerifySession.Outcome.ACCEPT) return f + 1;
@@ -78,6 +77,24 @@ public class VerifySessionTest {
         // وجلسة أخرى بفاصل قصير جداً
         int third = framesToAccept(s, p, t + 3_600_500L, 120, 40);
         assertEquals(first, third);
+    }
+
+    @Test
+    public void missingInconclusiveAndDuplicateFramesBreakStreak() {
+        VerifySession s = new VerifySession();
+        SecurityProfile profile = SecurityProfile.forLevel(0);
+        s.begin(0);
+        s.onFrame(0);
+        for (int i = 1; i <= 3; i++) {
+            long time = i * 150;
+            s.onFrame(time);
+            assertEquals(VerifySession.Outcome.NEED_MORE, s.onGoodFrame(time, base(), .04f, profile));
+            assertEquals(1, s.goodStreak());
+            if (i == 1) s.onNoFace(time + 10);
+            if (i == 2) s.onInconclusive();
+            if (i == 3) s.onGoodFrame(time, near(base(), 55, .01f), .05f, profile);
+            assertEquals(0, s.goodStreak());
+        }
     }
 
     @Test

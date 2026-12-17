@@ -26,9 +26,8 @@ public final class VerifySession {
 
     /** إطارات/زمن الاستقرار قبل أن يُحتسب أي إطار كإطار "جيد". */
     public static final int SETTLE_FRAMES = 3;
-    public static final long SETTLE_MS = 220L;
+    public static final long SETTLE_MS = 115L;
 
-    private static final long NO_FACE_RESET_MS = 700L;
     private static final long REJECT_CYCLE_MS = 1650L;
     private static final float STATIC_SIM = 0.9998f;
     private static final float STATIC_NOSE_DELTA = 0.00005f;
@@ -39,7 +38,6 @@ public final class VerifySession {
     private long lastGoodMs = -1L;
     private float[] prevEmbedding;
     private float prevNoseRatio;
-    private long lastFaceMs = -1L;
     private long continuousFailStartMs = -1L;
     private int rejectionCycleCount;
 
@@ -51,7 +49,6 @@ public final class VerifySession {
         lastGoodMs = -1L;
         prevEmbedding = null;
         prevNoseRatio = 0f;
-        lastFaceMs = -1L;
         continuousFailStartMs = -1L;
         rejectionCycleCount = 0;
     }
@@ -67,16 +64,9 @@ public final class VerifySession {
         return frameCount >= SETTLE_FRAMES || (nowMs - startMs) >= SETTLE_MS;
     }
 
-    public synchronized void onFaceSeen(long nowMs) {
-        lastFaceMs = nowMs;
-    }
-
-    /** لا وجه في هذا الإطار: بعد غياب طويل تُلغى السلسلة، ولا يُعدّ ذلك "فشلاً". */
     public synchronized void onNoFace(long nowMs) {
         continuousFailStartMs = -1L;
-        if (lastFaceMs >= 0L && (nowMs - lastFaceMs) > NO_FACE_RESET_MS) {
-            restartStreak();
-        }
+        restartStreak();
     }
 
     /**
@@ -91,6 +81,11 @@ public final class VerifySession {
         }
         continuousFailStartMs = -1L; // إطار جيد = لسنا في حالة فشل متواصل
 
+        if (!Float.isFinite(noseRatio) || embedding == null || embedding.length == 0
+                || (prevEmbedding != null && nowMs <= lastGoodMs)) {
+            restartStreak();
+            return Outcome.NEED_MORE;
+        }
         if (prevEmbedding != null && (nowMs - lastGoodMs) > p.maxFrameGapMs) {
             restartStreak(); // فجوة طويلة: السلسلة السابقة لم تعد موثوقة
         }
@@ -101,7 +96,7 @@ public final class VerifySession {
         }
 
         float sim = dot(embedding, prevEmbedding);
-        if (sim < p.temporalMinSim) {
+        if (!(sim >= p.temporalMinSim)) {
             beginStreak(nowMs, embedding, noseRatio); // تغيّر كبير بين الإطارين: ابدأ سلسلة جديدة
             return Outcome.NEED_MORE;
         }
@@ -135,9 +130,9 @@ public final class VerifySession {
         return false;
     }
 
-    /** حالة غير حاسمة (انتهت مهلة طبقة، رمشة...): لا تُلغي السلسلة ولا تُحتسب. */
+    /** حالة غير حاسمة (انتهت مهلة طبقة، رمشة...): تقطع السلسلة ولا تُحتسب رفضًا. */
     public synchronized void onInconclusive() {
-        // لا شيء عمداً: فجوة الزمن في onGoodFrame هي من تُنهي السلسلة القديمة.
+        restartStreak();
     }
 
     public synchronized void onAccepted() {

@@ -35,39 +35,13 @@
             android:excludeFromRecents="true"
             android:exported="false"
             android:label="@string/title_activity_face_intro"
-            android:screenOrientation="portrait"
             android:theme="@style/SettingsTheme" />
         <activity
             android:name=".FaceEnrollActivity"
             android:excludeFromRecents="true"
-            android:launchMode="standard"
-            android:screenOrientation="portrait"
-            android:theme="@style/SettingsTheme" />
-        <activity
-            android:name=".FaceFinish"
-            android:excludeFromRecents="true"
-            android:label="@string/facelock_setup_notification_text"
-            android:launchMode="standard"
-            android:screenOrientation="portrait"
-            android:theme="@style/SettingsTheme" />
-        <activity
-            android:name=".FaceTryAgain"
-            android:excludeFromRecents="true"
-            android:launchMode="standard"
-            android:screenOrientation="portrait"
-            android:theme="@style/SettingsTheme" />
-        <activity
-            android:name=".FaceUpgradeFinish"
-            android:excludeFromRecents="true"
-            android:launchMode="standard"
-            android:screenOrientation="portrait"
-            android:theme="@style/SettingsTheme" />
-
-        <service
-            android:name=".service.FaceAuthService"
             android:exported="false"
-            android:label="@string/app_name" />
-
+            android:configChanges="orientation|screenSize|smallestScreenSize"
+            android:theme="@style/SettingsTheme" />
         <service android:name=".service.LockscreenFaceAuthService"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
             android:exported="true">

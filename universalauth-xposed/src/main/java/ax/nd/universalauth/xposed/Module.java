@@ -192,7 +192,8 @@ public class Module implements IXposedHookLoadPackage {
         Context context = (Context) XposedHelpers.getObjectField(statusBar, "mContext");
         Object kum = XposedHelpers.getObjectField(statusBar, "mKeyguardUpdateMonitor");
 
-        UnlockMethod method = hookStatusBarBiometricUnlock(classLoader, statusBar, statusBarClass);
+        // Swipe mode only needs KeyguardUpdateMonitor. Resolve the optional
+        // immediate-dismiss implementation lazily on ROMs that expose it.
 
         android.app.KeyguardManager keyguard = context.getSystemService(android.app.KeyguardManager.class);
         android.os.PowerManager power = context.getSystemService(android.os.PowerManager.class);
@@ -202,7 +203,7 @@ public class Module implements IXposedHookLoadPackage {
             }
         }, new android.content.IntentFilter(Intent.ACTION_USER_PRESENT));
 
-        // The signed app performs matching, blink, PAD and mesh on the SAME frames.
+        // The signed app performs matching, eye checks, PAD and mesh on the SAME frames.
         // Never grant persistent trust or mark RGB face authentication as strong.
         UnlockReceiver.INSTANCE.setup(context, statusBar, intent -> {
             try {
@@ -217,7 +218,7 @@ public class Module implements IXposedHookLoadPackage {
                 if (!Boolean.TRUE.equals(allowed)) return false;
                 lastIssued = issued;
                 if (intent.getBooleanExtra(EXTRA_BYPASS_KEYGUARD, true)) {
-                    method.unlock(intent);
+                    hookStatusBarBiometricUnlock(classLoader, statusBar, statusBarClass).unlock(intent);
                 } else {
                     XposedHelpers.callMethod(kum, "onFaceAuthenticated", user, false);
                 }

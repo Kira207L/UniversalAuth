@@ -78,7 +78,7 @@ public class GlyphPathsTest {
         Rec b = new Rec(); GlyphPaths.lockBody(b); assertInside(b, 1.0f, "body");
         // المدى العملي لحركات التطبيق: رفع حتى 0.5 وتأرجح حتى 30° (الرفض 0.28، الفتح ≈0.35 و28°)
         for (float lift = 0f; lift <= 0.5001f; lift += 0.1f) {
-            for (float sw = 0f; sw <= 30f; sw += 6f) {
+            for (float sw = 0f; sw <= 180f; sw += 6f) {
                 Sampler s = new Sampler();
                 GlyphPaths.lockShackle(s, lift, sw);
                 assertInside(s, 1.2f, "shackle lift=" + lift + " swing=" + sw);
@@ -99,23 +99,26 @@ public class GlyphPathsTest {
         Rec closed = new Rec();
         Rec open = new Rec();
         GlyphPaths.lockShackle(closed, 0f, 0f);
-        GlyphPaths.lockShackle(open, 0f, 28f);
+        GlyphPaths.lockShackle(open, .26f, 168f);
         // نقطة البداية (قاعدة الساق اليسرى) هي المحور فلا تتحرك
         assertEquals(closed.pts.get(0)[0], open.pts.get(0)[0], 1e-6);
         assertEquals(closed.pts.get(0)[1], open.pts.get(0)[1], 1e-6);
         // أما الساق اليمنى (آخر نقطة) فترتفع عند الفتح
         float[] cEnd = closed.pts.get(closed.pts.size() - 1);
         float[] oEnd = open.pts.get(open.pts.size() - 1);
+        assertTrue(oEnd[0] < -.8f);
         assertTrue("right leg must rise when open", oEnd[1] < cEnd[1] - 0.1f);
     }
 
     @Test
-    public void rejectLiftIs28PercentOfShackleHeight() {
+    public void liftMovesOnlyTheFreeLeg() {
         Rec closed = new Rec();
         Rec lifted = new Rec();
         GlyphPaths.lockShackle(closed, 0f, 0f);
         GlyphPaths.lockShackle(lifted, 0.28f, 0f);
-        float dy = closed.pts.get(0)[1] - lifted.pts.get(0)[1];
+        assertEquals(closed.pts.get(0)[1], lifted.pts.get(0)[1], 0f);
+        int last = closed.pts.size() - 1;
+        float dy = closed.pts.get(last)[1] - lifted.pts.get(last)[1];
         assertEquals(0.28 * GlyphPaths.SHACKLE_HEIGHT, dy, 1e-5);
     }
 

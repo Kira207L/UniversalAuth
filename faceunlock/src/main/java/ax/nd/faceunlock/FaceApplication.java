@@ -7,15 +7,11 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
-import android.os.Handler;
-import android.os.Looper;
 import android.util.Log;
-
-import java.util.concurrent.atomic.AtomicBoolean;
 
 import ax.nd.faceunlock.backend.SmartFaceEngine;
 import ax.nd.faceunlock.pref.Prefs;
-import ax.nd.faceunlock.service.FacePPPreloader;
+import ax.nd.faceunlock.service.FaceRuntime;
 import ax.nd.faceunlock.util.NotificationUtils;
 import ax.nd.faceunlock.util.SharedUtil;
 import ax.nd.faceunlock.util.Util;
@@ -23,7 +19,6 @@ import ax.nd.faceunlock.util.Util;
 public class FaceApplication extends Application {
     private static final String TAG = FaceApplication.class.getSimpleName();
     public static FaceApplication mApp;
-    private final Handler mHandler = new Handler(Looper.getMainLooper());
     private final BroadcastReceiver mReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
@@ -36,15 +31,10 @@ public class FaceApplication extends Application {
             }
         }
     };
-    private FacePPPreloader facePreloader;
     private Prefs prefs;
 
     public static FaceApplication getApp() {
         return mApp;
-    }
-
-    public FacePPPreloader getFacePreloader() {
-        return facePreloader;
     }
 
     public Prefs getPrefs() {
@@ -67,9 +57,8 @@ public class FaceApplication extends Application {
                 PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
                 PackageManager.DONT_KILL_APP);
         Util.setFaceUnlockAvailable(getApplicationContext());
-        ax.nd.faceunlock.backend.FaceUnlockVendorImpl.getInstance().setAppContext(this);
         prefs = new Prefs(this);
-        facePreloader = new FacePPPreloader(this);
+        FaceRuntime.prepare(this);
     }
 
     /**
@@ -89,17 +78,5 @@ public class FaceApplication extends Application {
         } catch (Exception e) {
             Log.e(TAG, "legacy face data migration failed", e);
         }
-    }
-
-    @Override
-    public void onTerminate() {
-        if (Util.DEBUG) {
-            Log.d(TAG, "onTerminate");
-        }
-        super.onTerminate();
-    }
-
-    public void postRunnable(Runnable runnable) {
-        mHandler.post(runnable);
     }
 }

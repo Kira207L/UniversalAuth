@@ -20,7 +20,7 @@ import androidx.core.content.ContextCompat;
 import ax.nd.faceunlock.util.NotificationUtils;
 import ax.nd.faceunlock.util.Util;
 
-public class SetupFaceIntroActivity extends FaceBaseActivity {
+public class SetupFaceIntroActivity extends android.app.Activity {
     public static final String EXTRA_ENROLL_SUCCESS = "extra_enroll_success";
     private static final String TAG = SetupFaceIntroActivity.class.getSimpleName();
 
@@ -68,9 +68,9 @@ public class SetupFaceIntroActivity extends FaceBaseActivity {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.setMargins(0, dp(24), 0, dp(20));
         page.addView(card, lp);
-        for (String line : new String[]{"١   انظر مباشرة إلى العدسة وافتح عينيك.",
-                "٢   اتبع القوس الأزرق يمينًا ويسارًا ثم لأعلى ولأسفل. ثبّت رأسك حتى يتحول إلى الأخضر.",
-                "٣   عند فتح القفل، ارمش مرة ثم افتح عينيك."}) {
+        for (String line : new String[]{"١   أمسك الجهاز كعادتك وانظر إلى الشاشة بعينين مفتوحتين.",
+                "٢   حرّك رأسك قليلًا يمينًا ويسارًا ولأعلى ولأسفل بأي ترتيب.",
+                "٣   ثبّت رأسك لحظة حتى يتحوّل القوس إلى الأخضر. يمكنك تفعيل الرمش عند الفتح من الإعدادات."}) {
             TextView step = label(line, 16, ink);
             step.setGravity(Gravity.START);
             card.addView(step, -1, -2);
@@ -122,7 +122,6 @@ public class SetupFaceIntroActivity extends FaceBaseActivity {
             return;
         }
         Intent intent = new Intent(this, FaceEnrollActivity.class);
-        parseIntent(intent);
         startActivityForResult(intent, 1);
     }
 

@@ -26,12 +26,13 @@ public final class SecurityProfile {
     public final float temporalMinSim;
     /** أقصى فجوة زمنية (مللي ثانية) بين إطارين جيدين ضمن نفس السلسلة. */
     public final long maxFrameGapMs;
-    /** اشتراط فتح العينين مهما كان إعداد المستخدم. */
-    public final boolean forceEyesOpen;
+    /** Passive mode has a stricter minimum. Both paths require the neural model. */
+    public float padThreshold(boolean requireBlink) {
+        return requireBlink ? spoofReal : Math.max(.70f, spoofReal);
+    }
 
     private SecurityProfile(int level, float matchCombined, float matchSingleMax, float spoofReal,
-                            int requiredGoodFrames, float temporalMinSim, long maxFrameGapMs,
-                            boolean forceEyesOpen) {
+                            int requiredGoodFrames, float temporalMinSim, long maxFrameGapMs) {
         this.level = level;
         this.matchCombined = matchCombined;
         this.matchSingleMax = matchSingleMax;
@@ -39,15 +40,14 @@ public final class SecurityProfile {
         this.requiredGoodFrames = requiredGoodFrames;
         this.temporalMinSim = temporalMinSim;
         this.maxFrameGapMs = maxFrameGapMs;
-        this.forceEyesOpen = forceEyesOpen;
     }
 
     private static final SecurityProfile BALANCED =
-            new SecurityProfile(LEVEL_BALANCED, 0.56f, 0.59f, 0.52f, 2, 0.78f, 1400L, false);
+            new SecurityProfile(LEVEL_BALANCED, 0.56f, 0.59f, 0.52f, 2, 0.78f, 1400L);
     private static final SecurityProfile STRICT =
-            new SecurityProfile(LEVEL_STRICT, 0.60f, 0.63f, 0.62f, 3, 0.80f, 1500L, false);
+            new SecurityProfile(LEVEL_STRICT, 0.60f, 0.63f, 0.62f, 3, 0.80f, 1500L);
     private static final SecurityProfile MAXIMUM =
-            new SecurityProfile(LEVEL_MAXIMUM, 0.64f, 0.67f, 0.72f, 4, 0.82f, 1600L, true);
+            new SecurityProfile(LEVEL_MAXIMUM, 0.64f, 0.67f, 0.72f, 4, 0.82f, 1600L);
 
     /** أي قيمة غير معروفة تُعامَل كـ"متوازن" (لا تنزل أبداً تحته). */
     public static SecurityProfile forLevel(int level) {

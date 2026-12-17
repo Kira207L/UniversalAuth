@@ -1,7 +1,7 @@
 plugins {
     id 'com.android.application' version '8.3.1' apply false
     id 'com.android.library' version '8.3.1' apply false
-    id 'org.jetbrains.kotlin.android' version '1.6.10' apply false
+    id 'org.jetbrains.kotlin.android' version '1.9.24' apply false
 }
 
 task clean(type: Delete) {
@@ -12,8 +12,8 @@ configure ([project(':faceunlock')]) {
     afterEvaluate {
         android {
             defaultConfig {
-                versionCode 1011000
-                versionName "1.11.0"
+                versionCode 1012000
+                versionName "1.12.0"
             }
         }
     }
@@ -23,8 +23,8 @@ configure ([project(':universalauth-xposed')]) {
     afterEvaluate {
         android {
             defaultConfig {
-                versionCode 1011000
-                versionName "1.11.0"
+                versionCode 1012000
+                versionName "1.12.0"
             }
         }
     }

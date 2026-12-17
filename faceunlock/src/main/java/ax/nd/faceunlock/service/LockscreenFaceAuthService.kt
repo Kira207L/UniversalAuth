@@ -33,10 +33,6 @@ import ax.nd.faceunlock.overlay.FaceUnlockOverlayView
 import ax.nd.faceunlock.pref.Prefs
 import ax.nd.faceunlock.util.Util
 import ax.nd.universalauth.xposed.common.XposedConstants
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 
 /**
  * خدمة إمكانية الوصول التي تعرض طبقة التعرّف على الوجه فوق شاشة القفل وتُشغّل المسح.
@@ -104,12 +100,10 @@ class LockscreenFaceAuthService :
         prefs.edit().putInt(key, count).apply()
         active = false
         controller?.stop()
-        handler?.removeCallbacks(autoTimeoutRunnable)
-        handler?.removeCallbacks(ambientMonitor)
         sensorManager?.unregisterListener(this)
         val view = overlay
         view?.playReject()
-        view?.setFillLight(false)
+        clearLight()
         if (count >= prefs.getInt(SmartFaceEngine.KEY_MAX_FAILURES, 3).coerceIn(1, 5)) {
             android.widget.Toast.makeText(this, "توقف المسح • افتح الجهاز بالطريقة المعتادة", android.widget.Toast.LENGTH_SHORT).show()
         }
@@ -127,30 +121,13 @@ class LockscreenFaceAuthService :
     private var handler: Handler? = null
     private lateinit var ambient: AmbientLightDecider
 
-    private lateinit var serviceJob: Job
-    private lateinit var serviceScope: CoroutineScope
     private lateinit var prefs: Prefs
     private var booted = false
 
-    private val autoTimeoutRunnable = Runnable { finishFailure() }
-
-    // فحص دوري خفيف لقرار الإضاءة (القرار نفسه في AmbientLightDecider، والبيانات تصله من الكاميرا والحساس)
-    private val ambientMonitor = object : Runnable {
-        override fun run() {
-            if (!active || !nightLightOn || ambient.isLatched()) return
-            if (ambient.update(SystemClock.elapsedRealtime())) {
-                latchFillLight()
-                return
-            }
-            handler?.postDelayed(this, 100L)
-        }
-    }
 
     override fun onCreate() {
         super.onCreate()
 
-        serviceJob = Job()
-        serviceScope = CoroutineScope(Dispatchers.Main + serviceJob)
 
         prefs = FaceApplication.getApp().prefs
 
@@ -162,7 +139,8 @@ class LockscreenFaceAuthService :
         ambient = AmbientLightDecider(lightSensor != null)
         handler = Handler(Looper.getMainLooper())
 
-        booted = !prefs.requirePinOnBoot.get()
+        prefs.store.registerOnSharedPreferenceChangeListener(hookListener)
+        booted = getSystemService<android.os.UserManager>()?.isUserUnlocked == true
         if (booted) {
             reconfigureUnlockHook()
         }
@@ -172,8 +150,6 @@ class LockscreenFaceAuthService :
         val chime = smartPrefs().getString(SmartFaceEngine.KEY_UNLOCK_CHIME_TYPE, "apple_glass") ?: "apple_glass"
         ChimePlayer.prepare(chime)
 
-        // آخر خطوة: كل الحقول (بما فيها ambient) جاهزة قبل أن يبدأ المحرّك بإرسال الإحصاءات
-        SmartFaceEngine.setFeedbackListener(this)
     }
 
     private fun smartPrefs() = getSharedPreferences(SmartFaceEngine.PREFS_NAME, Context.MODE_PRIVATE)
@@ -211,17 +187,13 @@ class LockscreenFaceAuthService :
         }
     }
 
+    private val hookListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (booted && key == ax.nd.faceunlock.pref.PrefKeys.EARLY_UNLOCK_HOOK) reconfigureUnlockHook()
+    }
+
     private fun reconfigureUnlockHook() {
-        serviceScope.launch {
-            prefs.earlyUnlockHook.asFlow().collect { earlyUnlock ->
-                unregisterLockStateReceiver()
-                if (earlyUnlock) {
-                    registerEarlyUnlockReceiver()
-                } else {
-                    registerNormalReceiver()
-                }
-            }
-        }
+        unregisterLockStateReceiver()
+        if (prefs.earlyUnlockHook) registerEarlyUnlockReceiver() else registerNormalReceiver()
     }
 
     private fun registerNormalReceiver() {
@@ -269,11 +241,10 @@ class LockscreenFaceAuthService :
 
     override fun onDestroy() {
         super.onDestroy()
-        SmartFaceEngine.setFeedbackListener(null)
         unregisterLockStateReceiver()
         unregisterUnlockReceiver()
         forceImmediateCleanup()
-        serviceJob.cancel()
+        prefs.store.unregisterOnSharedPreferenceChangeListener(hookListener)
     }
 
     private fun doubleCheckLockscreenState() {
@@ -316,7 +287,7 @@ class LockscreenFaceAuthService :
                     }
                 }
             }
-        })
+        }, feedback = this)
 
         // إن كانت طبقة الجلسة السابقة ما زالت تنسحب، أزِلها فوراً وابدأ جلسة نظيفة
         if (overlayAdded) removeOverlay()
@@ -326,29 +297,20 @@ class LockscreenFaceAuthService :
         ambient.begin(now)
         SmartFaceEngine.lastFrameLuma = -1f
 
-        lightSensor?.let {
-            sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
-        }
-
         val sp = smartPrefs()
         capsuleOn = sp.getBoolean(SmartFaceEngine.KEY_CAPSULE_ANIM, true)
         nightLightOn = sp.getBoolean(SmartFaceEngine.KEY_NIGHT_LIGHT, true)
         fillStrength = (sp.getInt(SmartFaceEngine.KEY_FILL_STRENGTH, 90) / 100f).coerceIn(0.5f, 1f)
 
         if (capsuleOn) ensureOverlay()
-
-        handler?.removeCallbacks(autoTimeoutRunnable)
-        handler?.postDelayed(autoTimeoutRunnable, 5500L)
-
-        handler?.removeCallbacks(ambientMonitor)
-        if (nightLightOn) handler?.postDelayed(ambientMonitor, 120L)
+        if (nightLightOn) {
+            lightSensor?.let { sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_FASTEST) }
+        }
 
         controller?.start()
     }
 
     private fun hide(animated: Boolean) {
-        handler?.removeCallbacks(autoTimeoutRunnable)
-        handler?.removeCallbacks(ambientMonitor)
         sensorManager?.unregisterListener(this)
 
         if (active) {
@@ -356,6 +318,7 @@ class LockscreenFaceAuthService :
             controller?.stop()
         }
 
+        clearLight()
         val o = overlay
         if (animated && overlayAdded && o != null) {
             o.retract { removeOverlay() }
@@ -365,8 +328,6 @@ class LockscreenFaceAuthService :
     }
 
     private fun forceImmediateCleanup() {
-        handler?.removeCallbacks(autoTimeoutRunnable)
-        handler?.removeCallbacks(ambientMonitor)
         sensorManager?.unregisterListener(this)
         if (active) {
             active = false
@@ -408,26 +369,22 @@ class LockscreenFaceAuthService :
         overlayAdded = false
     }
 
-    /** إضاءة الظلام: تُقفل طوال الجلسة (لا إطفاء أثناء المسح) وتُرفع الإضاءة تدريجياً بخطوات قليلة. */
-    private fun latchFillLight() {
-        if (!active) return
-        if (!overlayAdded) ensureOverlay()
-        overlay?.setFillLight(true)
+    private fun clearLight() {
+        val view = overlay ?: return
+        if (overlayParams.screenBrightness == WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) return
+        view.setFillLight(false)
+        overlayParams.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        runCatching { windowManager?.updateViewLayout(view, overlayParams) }
+    }
 
-        // سطوع الشاشة: 4 خطوات فقط (لا تحديث لكل إطار) كي لا تتأثر سلاسة الحركة
-        val target = fillStrength.coerceIn(0.5f, 1f)
-        val from = 0.15f
-        for (i in 1..4) {
-            handler?.postDelayed(Runnable {
-                if (overlayAdded) {
-                    overlayParams.screenBrightness = from + (target - from) * (i / 4f)
-                    try {
-                        windowManager?.updateViewLayout(overlay, overlayParams)
-                    } catch (e: Exception) {
-                    }
-                }
-            }, i * 55L)
-        }
+    private fun latchFillLight() {
+        if (!active || !nightLightOn) return
+        sensorManager?.unregisterListener(this)
+        if (!overlayAdded) ensureOverlay()
+        val view = overlay ?: return
+        overlayParams.screenBrightness = fillStrength
+        runCatching { windowManager?.updateViewLayout(view, overlayParams) }
+        view.setFillLight(true)
     }
 
     // ───────────────────────── الحساس والتغذية الراجعة ─────────────────────────
@@ -435,7 +392,10 @@ class LockscreenFaceAuthService :
     override fun onSensorChanged(event: SensorEvent?) {
         if (!active || event?.sensor?.type != Sensor.TYPE_LIGHT) return
         val lux = event.values.firstOrNull() ?: return
-        ambient.onLux(SystemClock.elapsedRealtime(), lux)
+        if (!nightLightOn || ambient.isLatched()) return
+        val now = SystemClock.elapsedRealtime()
+        ambient.onLux(now, lux)
+        if (ambient.update(now)) latchFillLight()
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
@@ -448,8 +408,12 @@ class LockscreenFaceAuthService :
     }
 
     override fun onFrameStats(meanLuma: Float, faceLuma: Float) {
-        if (active && nightLightOn) {
-            ambient.onCameraFrame(SystemClock.elapsedRealtime(), meanLuma, faceLuma)
+        val scan = generation
+        handler?.post {
+            if (scan != generation || !active || !nightLightOn || ambient.isLatched()) return@post
+            val now = SystemClock.elapsedRealtime()
+            ambient.onCameraFrame(now, meanLuma, faceLuma)
+            if (ambient.update(now)) latchFillLight()
         }
     }
 
@@ -460,9 +424,6 @@ class LockscreenFaceAuthService :
             if (faceDetected) sawFace = true
             if (overlayAdded) overlay?.setEngaged(faceDetected, confidence)
         }
-    }
-
-    override fun onVerifySuccess() {
     }
 
     override fun onVerifyRejected(reasonCode: Int) {
@@ -477,7 +438,7 @@ class LockscreenFaceAuthService :
     private fun completeScan() {
         active = false
         showingSuccess = true
-        val unlockAnimation = when (prefs.unlockAnimation.get()) {
+        val unlockAnimation = when (prefs.unlockAnimation) {
             "mode_wake_and_unlock" -> XposedConstants.MODE_WAKE_AND_UNLOCK
             "mode_wake_and_unlock_pulsing" -> XposedConstants.MODE_WAKE_AND_UNLOCK_PULSING
             else -> XposedConstants.MODE_UNLOCK_FADING
@@ -489,12 +450,10 @@ class LockscreenFaceAuthService :
             putExtra(XposedConstants.EXTRA_ISSUED, SystemClock.elapsedRealtime())
             putExtra(XposedConstants.EXTRA_USER, Util.getUserId(this@LockscreenFaceAuthService))
             putExtra(XposedConstants.EXTRA_UNLOCK_MODE, unlockAnimation)
-            putExtra(XposedConstants.EXTRA_BYPASS_KEYGUARD, prefs.bypassKeyguard.get())
+            putExtra(XposedConstants.EXTRA_BYPASS_KEYGUARD, prefs.bypassKeyguard)
         }
-        handler?.removeCallbacks(autoTimeoutRunnable)
-        handler?.removeCallbacks(ambientMonitor)
         sensorManager?.unregisterListener(this)
-        overlay?.setFillLight(false)
+        clearLight()
         val timeout = Runnable {
             if (showingSuccess && scan == generation) removeOverlay()
         }

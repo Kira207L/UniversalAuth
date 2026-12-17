@@ -10,6 +10,12 @@ public final class LiveCheck {
         opened = closed = completed = -1;
     }
 
+    private float leftPeak, rightPeak;
+
+    public static boolean attentive(float left, float right) {
+        return left >= .50f && left <= 1 && right >= .50f && right <= 1;
+    }
+
     public boolean update(long now, float left, float right, float[] identity) {
         if (!(left >= 0 && left <= 1 && right >= 0 && right <= 1) || identity == null) {
             reset();
@@ -19,15 +25,22 @@ public final class LiveCheck {
                 || now < opened || now - opened > 3000
                 || (closed >= 0 && completed < 0 && now - closed > 850)
                 || (completed >= 0 && now - completed > 1400))) reset();
-        boolean open = left >= .6f && right >= .6f;
+        boolean open = attentive(left, right);
         if (open && reference == null) {
+            leftPeak = left;
+            rightPeak = right;
             opened = now;
             reference = identity;
-        } else if (reference != null && closed < 0 && left <= .25f && right <= .25f
+        } else if (reference != null && closed < 0 && left <= Math.min(.39f, leftPeak * .52f)
+                && right <= Math.min(.39f, rightPeak * .52f)
                 && now - opened >= 45) {
             closed = now;
         } else if (open && closed >= 0 && completed < 0 && now - closed >= 40) {
             completed = now;
+        }
+        if (open && closed < 0) {
+            leftPeak = Math.max(leftPeak, left);
+            rightPeak = Math.max(rightPeak, right);
         }
         return open && completed >= 0;
     }

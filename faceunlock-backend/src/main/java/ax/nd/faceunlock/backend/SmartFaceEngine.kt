@@ -11,6 +11,7 @@ import android.graphics.Rect
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import ax.nd.faceunlock.backend.core.CameraPixels
 import ax.nd.faceunlock.backend.core.ModelContract
 import ax.nd.faceunlock.backend.core.LiveCheck
 import ax.nd.faceunlock.backend.core.PoseCapture
@@ -61,7 +62,6 @@ class SmartFaceEngine(context: Context) {
 
     interface VerificationFeedbackListener {
         fun onScanningState(faceDetected: Boolean, confidence: Float)
-        fun onVerifySuccess()
         fun onVerifyRejected(reasonCode: Int)
 
         /** متوسط سطوع الإطار وسطوع الوجه (سالب إن لا وجه) لكل إطار: تستخدمه الواجهة لقرار الإضاءة الليلية. */
@@ -74,7 +74,6 @@ class SmartFaceEngine(context: Context) {
         private const val DB_FILE_NAME = "smart_face_templates_v7.enc"
         private const val DB_FILE_PREFIX = "smart_face_templates_v"
         const val PREFS_NAME = "smart_face_prefs"
-        private const val KEY_CACHED_ROTATION = "cached_camera_rotation"
 
         const val KEY_FAILED_SCANS = "failed_scans"
         const val KEY_ADAPTIVE = "adaptive_learning"
@@ -110,7 +109,6 @@ class SmartFaceEngine(context: Context) {
         private const val SPOOF_CROP_SCALE = 2.7f
 
         private const val SESSION_GAP_MS = 2500L
-        private const val NO_FACE_PROBE_EVERY = 3
         private const val AI_THREAD_PRIORITY = 2
 
         const val STATE_UNKNOWN = 2
@@ -118,15 +116,11 @@ class SmartFaceEngine(context: Context) {
         const val STATE_MISSING = 0
         const val STATE_INVALID = -1
 
-        @JvmField var currentEnrollHint: String = "حرّك رأسك ببطء نحو اليمين"
-        @JvmField var currentEnrollPercent: Float = 0f
-        @JvmField var currentEnrollStage: Int = 0
-        @JvmField var currentEnrollFaceFound: Boolean = false
-        @JvmField var currentEnrollYaw: Float = 0f
-        @JvmField var currentEnrollPitch: Float = 0f
-        @JvmField var currentEnrollError: Boolean = false
-        /** إشارة اتجاه الرأس التي سُجّلت في المرحلة الأولى (+1 أو -1)؛ تحتاجها الواجهة لحساب تقدّم المرحلة الثانية. */
-        @JvmField var currentEnrollYawSign: Float = 1f
+        @Volatile var currentEnrollHint = "انظر بشكل طبيعي إلى الشاشة"
+        @Volatile var currentEnrollMask = 0
+        @Volatile var currentEnrollTarget = -1
+        @Volatile var currentEnrollProgress = 0f
+        @Volatile var currentEnrollError = false
 
         @Volatile var lastFrameLuma: Float = -1f
         @Volatile var lastFaceLuma: Float = -1f
@@ -150,13 +144,11 @@ class SmartFaceEngine(context: Context) {
         @Volatile var diagStreak: Int = 0
         @Volatile var diagStage: String = ""
 
-        @Volatile
-        private var feedbackListener: VerificationFeedbackListener? = null
-
-        @JvmStatic
-        fun setFeedbackListener(listener: VerificationFeedbackListener?) {
-            feedbackListener = listener
-        }
+        const val KEY_REQUIRE_BLINK = "require_blink"
+        const val KEY_SCAN_SECONDS = "scan_seconds"
+        fun scanDurationMs(context: Context): Long =
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getInt(KEY_SCAN_SECONDS, 5).coerceIn(3, 8) * 1000L
 
         const val CODE_SUCCESS = 0
         const val CODE_NO_FACE = 5
@@ -195,17 +187,6 @@ class SmartFaceEngine(context: Context) {
         @JvmStatic
         fun hasTemplatesOnDisk(dir: File?): Boolean {
             return dir != null && File(dir, DB_FILE_NAME).isFile
-        }
-
-        /** يفحص ملفات النماذج (دون إنشاء المحرّك الكامل) ويحدّث حالتها الساكنة للواجهة. */
-        @JvmStatic
-        fun probeModels(context: Context) {
-            val app = context.applicationContext
-            val rec = loadModel(app, "face_recognition.tflite", true, 1)
-            val spf = loadModel(app, "minifasnet.tflite", false, 1)
-            applyModelStates(rec, spf)
-            rec.interpreter?.close()
-            spf.interpreter?.close()
         }
 
         class LoadedModel(
@@ -307,9 +288,7 @@ class SmartFaceEngine(context: Context) {
     private var encryptor: UnlockEncryptor? = null
     @Volatile private var warmedUp = false
 
-    private var lastWorkingRotation: Int? = null
-    private var noFaceStreak = 0
-    private val argbCache = arrayOfNulls<IntArray>(1)
+    private var argbCache = IntArray(0)
     private val alignPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val cropPaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
@@ -321,22 +300,21 @@ class SmartFaceEngine(context: Context) {
     private val enrollBuffer = ArrayList<FaceTemplate>()
     private val enrollSharp = ArrayList<Float>()
     private val enrollChroma = ArrayList<Float>()
-    private var enrollStage = 0
+    var feedbackListener: VerificationFeedbackListener? = null
+    private var originYaw = 0f
+    private var originPitch = 0f
     private var frontalCapturedInSession = false
     private val stage0YawSign = -1f
     private val poseCapture = PoseCapture()
     private val live = LiveCheck()
-    private var lastEnrollCaptureTimeMs = 0L
 
     init {
-        val savedRot = prefs.getInt(KEY_CACHED_ROTATION, -1)
-        if (savedRot != -1) lastWorkingRotation = savedRot
 
         val options = FaceDetectorOptions.Builder()
             .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
             .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
             .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
-            .setMinFaceSize(0.15f)
+            .setMinFaceSize(0.10f)
             .build()
         faceDetector = FaceDetection.getClient(options)
 
@@ -373,13 +351,19 @@ class SmartFaceEngine(context: Context) {
     fun isOperational() = recognizerInterpreter != null && antiSpoofInterpreter != null
 
     /** يُستدعى عند بدء كل مسح (تحقق أو تسجيل): جلسة نظيفة تماماً. */
-    fun onScanStart() {
+    fun onScanStart(start: Long = SystemClock.elapsedRealtime()) {
         val now = SystemClock.elapsedRealtime()
         live.reset()
         session.begin(now)
-        scanBeginMs = now
+        scanBeginMs = start
         lastVerifyFrameMs = 0L
-        noFaceStreak = 0
+        diagStage = ""
+        diagStreak = 0
+        diagSharp = -1f
+        diagChroma = -1f
+        diagDepth = -1f
+        diagMatch = -1f
+        diagSpoof = -1f
         resetEnrollProgress()
     }
 
@@ -387,16 +371,22 @@ class SmartFaceEngine(context: Context) {
         enrollBuffer.clear()
         enrollSharp.clear()
         enrollChroma.clear()
-        enrollStage = 0
         frontalCapturedInSession = false
-        lastEnrollCaptureTimeMs = 0L
-        currentEnrollStage = 0
-        currentEnrollPercent = 0f
-        currentEnrollFaceFound = false
+        currentEnrollTarget = -1
+        currentEnrollMask = 0
+        currentEnrollProgress = 0f
         currentEnrollError = false
         poseCapture.reset()
-        currentEnrollYawSign = stage0YawSign
-        currentEnrollHint = "انظر مباشرة إلى الكاميرا"
+        currentEnrollHint = "انظر بشكل طبيعي إلى الشاشة"
+    }
+
+    fun endScan() {
+        feedbackListener = null
+        live.reset()
+        session.begin(SystemClock.elapsedRealtime())
+        resetEnrollProgress()
+        argbCache.fill(0)
+        skinPixels.fill(0)
     }
 
     fun deleteAllTemplates() {
@@ -450,10 +440,11 @@ class SmartFaceEngine(context: Context) {
      * تسجيل من 4 اتجاهات (يمين، يسار، فوق، تحت) + التقاط مرجع أمامي تلقائي.
      * القوالب القديمة تبقى صالحة حتى يكتمل التسجيل الجديد وتُحفظ بأمان، ثم تُستبدل دفعة واحدة.
      */
-    fun enrollFrame(nv21: ByteArray, width: Int, height: Int, rotation: Int): Int {
+    fun enrollFrame(nv21: ByteArray, width: Int, height: Int, rotation: Int, canCommit: () -> Boolean): Int {
         try {
-            return enrollFrameInternal(nv21, width, height, rotation)
+            return enrollFrameInternal(nv21, width, height, rotation, canCommit)
         } catch (e: Exception) {
+            currentEnrollHint = "لم تتضح الصورة. ثبّت الجهاز لحظة"
             Log.e(TAG, "enrollFrame failed", e)
             return CODE_KEEP_STILL
         } catch (e: OutOfMemoryError) {
@@ -462,106 +453,89 @@ class SmartFaceEngine(context: Context) {
         }
     }
 
-    private fun enrollFrameInternal(nv21: ByteArray, width: Int, height: Int, rotation: Int): Int {
-        updateSceneLuma(nv21, width, height)
-
-        if (!isOperational()) {
-            currentEnrollHint = "تعذّر تحميل نماذج التحقق"
-            currentEnrollError = true
-            return CODE_KEEP_STILL
-        }
-
+    private fun enrollFrameInternal(nv21: ByteArray, width: Int, height: Int, rotation: Int, canCommit: () -> Boolean): Int {
+        currentEnrollProgress = 0f
         val detected = detectFastNV21(nv21, width, height, rotation) ?: run {
             poseCapture.reset()
-            currentEnrollFaceFound = false
             currentEnrollHint = "ضع وجهك داخل الدائرة"
             return CODE_NO_FACE
         }
-        currentEnrollFaceFound = true
-
-        if (detected.allFacesCount > 1) {
+        if (detected.allFacesCount != 1) {
             poseCapture.reset()
-            currentEnrollHint = "يوجد أكثر من وجه في الكادر"
+            currentEnrollHint = "تأكّد من ظهور وجهك وحده"
             return CODE_MULTI_FACE
         }
-
-        val faceRatio = detected.scaledBox.width().toFloat() / detected.bitmap.width.toFloat()
-        if (faceRatio < 0.15f) {
-            currentEnrollHint = "اقترب قليلاً من الكاميرا"
+        val widthPx = detected.scaledBox.width() / detected.invScale
+        if (widthPx < 100) {
+            currentEnrollHint = "اقترب قليلاً حتى تتضح ملامحك"
             return CODE_TOO_SMALL
         }
-        if (faceRatio > 0.92f) {
-            currentEnrollHint = "ابتعد قليلاً عن الكاميرا"
+        val box = detected.scaledBox
+        if (box.left < 0 || box.top < 0 || box.right > detected.bitmap.width || box.bottom > detected.bitmap.height) {
+            currentEnrollHint = "حرّك الجهاز ليظهر وجهك بالكامل"
             return CODE_TOO_LARGE
         }
-
         val yaw = detected.yaw
         val pitch = detected.pitch
-        currentEnrollYaw = yaw
-        currentEnrollPitch = pitch
-        currentEnrollStage = enrollStage
-
-        if (abs(detected.roll) > 20f) {
-            currentEnrollHint = "اعدِل رأسك قليلاً دون إمالته"
+        if (abs(detected.roll) > 25f || abs(yaw) > 34f || abs(pitch) > 31f) {
+            currentEnrollHint = "ارجع قليلاً نحو المنتصف"
+            poseCapture.reset()
             return CODE_KEEP_STILL
         }
 
-        val now = SystemClock.elapsedRealtime()
-        if (!frontalCapturedInSession) {
-            currentEnrollHint = "انظر مباشرة إلى الكاميرا وافتح عينيك"
-            if (abs(yaw) > 9f || abs(pitch) > 9f || detected.leftEyeOpen < .55f ||
-                detected.rightEyeOpen < .55f) return CODE_KEEP_STILL
-            val aligned = alignFace(detected, recInputSize) ?: return CODE_KEEP_STILL
-            val front = extractEmbedding(aligned) ?: return CODE_KEEP_STILL
-            if (!passesPad(detected)) {
-                currentEnrollHint = "تعذّر تأكيد الحيوية • جرّب إضاءة متوازنة"
+        val front = !frontalCapturedInSession
+        if (front) {
+            if (abs(yaw) > 18f || abs(pitch) > 18f || !LiveCheck.attentive(detected.leftEyeOpen, detected.rightEyeOpen)) {
+                currentEnrollHint = "انظر نحو الشاشة بعينين مفتوحتين"
                 return CODE_KEEP_STILL
             }
-            val depth = measureTrue3DFacialDepth(detected.bitmap, detected.scaledBox)
-            if (depth == null || !depth.isTrue3DFace) return CODE_KEEP_STILL
-            enrollBuffer.add(FaceTemplate(4, front, depth.nosePlaneRatio))
-            recordSkinSample(aligned)
-            frontalCapturedInSession = true
+        } else {
+            val dx = yaw - originYaw
+            val dy = pitch - originPitch
+            val target = PoseCapture.target(currentEnrollMask, dx, dy)
+            currentEnrollTarget = target
+            currentEnrollProgress = PoseCapture.progress(target, dx, dy).coerceIn(0f, 1f)
+            currentEnrollHint = if (currentEnrollProgress >= 1f) "ثبّت رأسك لحظة" else poseHint(target)
+            if (!poseCapture.ready(target, dx, dy, SystemClock.elapsedRealtime())) return CODE_KEEP_STILL
         }
-        currentEnrollHint = when (enrollStage) {
-            0 -> "أدر رأسك قليلاً إلى اليمين"
-            1 -> "أدر رأسك قليلاً إلى اليسار"
-            2 -> "ارفع ذقنك قليلاً"
-            else -> "اخفض ذقنك قليلاً"
-        }
-        if (now - lastEnrollCaptureTimeMs < 220L ||
-            !poseCapture.ready(enrollStage, yaw, pitch, now)) return CODE_KEEP_STILL
-
-        val depth3D = measureTrue3DFacialDepth(detected.bitmap, detected.scaledBox)
-        if (depth3D == null || !depth3D.isTrue3DFace) {
-            currentEnrollHint = "تأكد من وضوح الإضاءة وتوجّه وجهك للكاميرا"
-            return CODE_KEEP_STILL
-        }
-
+        currentEnrollHint = "أظهر عينيك وأنفك وفمك بوضوح"
         val aligned = alignFace(detected, recInputSize) ?: return CODE_KEEP_STILL
         val embedding = extractEmbedding(aligned) ?: return CODE_KEEP_STILL
-
-        if (dot(enrollBuffer.first().embedding, embedding) < SecurityProfile.forLevel(0).matchCombined ||
-            !passesPad(detected)) {
-            poseCapture.reset()
-            currentEnrollHint = "تعذّر تأكيد الوجه • ثبّت رأسك في إضاءة واضحة"
+        if (!front && !(dot(enrollBuffer.first().embedding, embedding) >= SecurityProfile.forLevel(0).matchCombined)) {
+            currentEnrollHint = "لم تتطابق اللقطة. خفّف زاوية الحركة قليلاً"
             return CODE_KEEP_STILL
         }
-        enrollBuffer.add(FaceTemplate(enrollStage, embedding, depth3D.nosePlaneRatio))
-        recordSkinSample(aligned)
-
-        lastEnrollCaptureTimeMs = now
-        enrollStage++
-        currentEnrollStage = enrollStage
-        currentEnrollPercent = ((enrollStage / 4f) * 100f).coerceIn(0f, 100f)
-
-        if (enrollStage < 4) {
-            currentEnrollHint = when (enrollStage) {
-                1 -> "حرّك رأسك ببطء نحو اليسار"
-                2 -> "ارفع رأسك ببطء للأعلى"
-                3 -> "اخفض رأسك ببطء للأسفل"
-                else -> currentEnrollHint
-            }
+        val quality = measureSkin(aligned)
+        if (quality == null || quality.luma !in 20f..245f ||
+            quality.sharpness < FLOOR_SKIN_SHARPNESS || quality.chroma < FLOOR_CHROMA_STD) {
+            currentEnrollHint = "ثبّت الجهاز وتأكد من إضاءة وجهك بوضوح"
+            return CODE_KEEP_STILL
+        }
+        if (!passesPad(detected)) {
+            currentEnrollHint = "تعذّر تأكيد الحيوية. واجه ضوءًا ناعمًا وتجنّب الانعكاس"
+            return CODE_KEEP_STILL
+        }
+        val geometry = measureGeometry(detected.bitmap, box)
+        if (geometry == null || !geometry.plausible) {
+            currentEnrollHint = "قرّب الجهاز قليلًا حتى تتضح ملامحك"
+            return CODE_KEEP_STILL
+        }
+        val pose = if (front) 4 else currentEnrollTarget
+        enrollBuffer.add(FaceTemplate(pose, embedding, geometry.nosePlaneRatio))
+        enrollSharp.add(quality.sharpness)
+        enrollChroma.add(quality.chroma)
+        if (front) {
+            originYaw = yaw
+            originPitch = pitch
+            frontalCapturedInSession = true
+        } else {
+            currentEnrollMask = currentEnrollMask or (1 shl pose)
+        }
+        poseCapture.reset()
+        currentEnrollProgress = 0f
+        currentEnrollTarget = PoseCapture.target(currentEnrollMask, 0f, 0f)
+        if (currentEnrollMask != 15) {
+            currentEnrollHint = poseHint(currentEnrollTarget)
             return CODE_KEEP_STILL
         }
 
@@ -582,44 +556,28 @@ class SmartFaceEngine(context: Context) {
         )
 
         val committed = synchronized(storeLock) {
-            if (!saveTemplates(finalList, cal)) false else {
+            if (!canCommit() || !saveTemplates(finalList, cal, canCommit)) false else {
                 templates = finalList
                 calibration = cal
                 true
             }
         }
         if (committed) {
-            currentEnrollPercent = 100f
             currentEnrollHint = "اكتمل إعداد الوجه"
-            enrollBuffer.clear()
-            enrollSharp.clear()
-            enrollChroma.clear()
-            enrollStage = 0
-            frontalCapturedInSession = false
             return CODE_SUCCESS
         }
-
-        // تعذّر الحفظ الآمن (مثلاً فشل مخزن المفاتيح): لا نحتفظ بشيء نصّي، ونبلغ الواجهة
-        Log.e(TAG, "template save failed -> enrollment aborted")
-        enrollBuffer.clear()
-        enrollSharp.clear()
-        enrollChroma.clear()
-        enrollStage = 0
-        currentEnrollStage = 0
-        currentEnrollPercent = 0f
-        frontalCapturedInSession = false
+        resetEnrollProgress()
         currentEnrollError = true
         currentEnrollHint = "تعذّر حفظ البصمة بأمان على هذا الجهاز"
         return CODE_KEEP_STILL
     }
 
-    private fun recordSkinSample(aligned: Bitmap) {
-        val s = measureSkin(aligned) ?: return
-        enrollSharp.add(s.sharpness)
-        enrollChroma.add(s.chroma)
+    private fun poseHint(target: Int) = when (target) {
+        0 -> "أدر رأسك قليلاً إلى اليمين"
+        1 -> "أدر رأسك قليلاً إلى اليسار"
+        2 -> "ارفع ذقنك قليلاً"
+        else -> "اخفض ذقنك قليلاً"
     }
-
-    // ───────────────────────── التحقق ─────────────────────────
 
     /**
      * التحقق من إطار كاميرا. يُرجع CODE_SUCCESS فقط عند اكتمال سلسلة الإطارات الحيّة المتسقة
@@ -629,9 +587,13 @@ class SmartFaceEngine(context: Context) {
         try {
             return verifyFrameInternal(nv21, width, height, rotation)
         } catch (e: Exception) {
+            live.reset()
+            session.onInconclusive()
             Log.e(TAG, "verifyFrame failed (fail-closed)", e)
             return CODE_KEEP_STILL
         } catch (e: OutOfMemoryError) {
+            live.reset()
+            session.onInconclusive()
             Log.e(TAG, "verifyFrame OOM (fail-closed)", e)
             return CODE_KEEP_STILL
         }
@@ -685,7 +647,8 @@ class SmartFaceEngine(context: Context) {
         }
 
         val profile = SecurityProfile.forLevel(prefs.getInt(KEY_SECURITY_LEVEL, SecurityProfile.LEVEL_BALANCED))
-        val adaptiveLearning = prefs.getBoolean(KEY_ADAPTIVE, false)
+        val requireBlink = prefs.getBoolean(KEY_REQUIRE_BLINK, false)
+        val adaptiveLearning = requireBlink && prefs.getBoolean(KEY_ADAPTIVE, false)
 
         val detected = detectFastNV21(nv21, width, height, rotation)
         if (detected == null) {
@@ -696,41 +659,52 @@ class SmartFaceEngine(context: Context) {
             diagStage = "لا وجه"
             return CODE_NO_FACE
         }
-        session.onFaceSeen(now)
         feedbackListener?.onScanningState(faceDetected = true, confidence = 0.40f)
 
         if (detected.allFacesCount > 1) {
+            session.onInconclusive()
             live.reset()
             notifyStats(meanLuma, -1f)
             diagStage = "أكثر من وجه"
             return CODE_MULTI_FACE
         }
 
+        if (detected.scaledBox.width() / detected.invScale < 88) {
+            live.reset()
+            session.onInconclusive()
+            notifyStats(meanLuma, -1f)
+            diagStage = "اقترب قليلاً حتى تتضح العينان"
+            return CODE_TOO_SMALL
+        }
         if (abs(detected.pitch) > OPTIMAL_MAX_HEAD_ANGLE || abs(detected.yaw) > OPTIMAL_MAX_HEAD_ANGLE || abs(detected.roll) > OPTIMAL_MAX_HEAD_ANGLE) {
             notifyStats(meanLuma, -1f)
+            session.onInconclusive()
             diagStage = "الرأس مائل"
             return if (detected.yaw > 0) CODE_ROTATED_LEFT else CODE_ROTATED_RIGHT
         }
         val aligned = alignFace(detected, recInputSize)
         if (aligned == null) {
             notifyStats(meanLuma, -1f)
+            session.onInconclusive()
             diagStage = "معالم الوجه ناقصة"
             return CODE_KEEP_STILL
         }
         val skin = measureSkin(aligned)
         if (skin == null) {
+            session.onInconclusive()
             notifyStats(meanLuma, -1f)
             return CODE_KEEP_STILL
         }
         notifyStats(meanLuma, skin.luma)
 
         // إحماء التعريض: إطارات الجلسة الأولى لا يُحكم عليها ولا يمكن قبولها (لكنها لا تُجمَّد أبداً)
-        if (!session.isExposureSettled(now)) {
+        if (!requireBlink && !session.isExposureSettled(now)) {
             diagStage = "إحماء الكاميرا"
             return CODE_KEEP_STILL
         }
         // إطار معتم/محترق جداً: غير حاسم (تتكفل الإضاءة الليلية بالمعتم)، ولا يُعدّ رفضاً
         if (skin.luma < 20f || skin.luma > 245f) {
+            session.onInconclusive()
             diagStage = "إضاءة غير كافية"
             return CODE_KEEP_STILL
         }
@@ -750,6 +724,7 @@ class SmartFaceEngine(context: Context) {
         // الطبقة 2: مطابقة الهوية (سريعة، قبل الطبقات الثقيلة)
         val embedding = extractEmbedding(aligned)
         if (embedding == null) {
+            session.onInconclusive()
             diagStage = "تعذّر استخراج البصمة"
             return CODE_KEEP_STILL
         }
@@ -760,16 +735,24 @@ class SmartFaceEngine(context: Context) {
         if (!(match.combined >= profile.matchCombined && match.max >= profile.matchSingleMax)) {
             return reject(now, CODE_MISMATCH, "المطابقة")
         }
-        if (!live.update(now, detected.leftEyeOpen, detected.rightEyeOpen, embedding)) {
+        // Learn open eyes during auto-exposure so a natural first blink isn't missed.
+        // VerifySession still excludes warm-up frames from any acceptance streak.
+        if (requireBlink && !live.update(now, detected.leftEyeOpen, detected.rightEyeOpen, embedding)) {
+            session.onInconclusive()
             diagStage = "ارمش بكلتا عينيك ثم افتحهما"
             feedbackListener?.onScanningState(true, .7f)
+            return CODE_KEEP_STILL
+        }
+        if (!LiveCheck.attentive(detected.leftEyeOpen, detected.rightEyeOpen)) {
+            session.onInconclusive()
+            diagStage = "افتح عينيك وانظر إلى الشاشة"
             return CODE_KEEP_STILL
         }
         feedbackListener?.onScanningState(faceDetected = true, confidence = 0.85f)
 
         // الطبقتان 3 و4: العمق ثلاثي الأبعاد ومكافحة التزييف العصبي بالتوازي، بمهلة إجمالية
         val deadline = SystemClock.elapsedRealtime() + (if (warmedUp) 450L else 1800L)
-        val meshFuture: Future<Depth3DMetrics?> = aiExecutor.submit(Callable<Depth3DMetrics?> { measureTrue3DFacialDepth(detected.bitmap, detected.scaledBox) })
+        val meshFuture: Future<FaceGeometry?> = aiExecutor.submit(Callable<FaceGeometry?> { measureGeometry(detected.bitmap, detected.scaledBox) })
         val spoofFuture = aiExecutor.submit(Callable<Float> {
             runAntiSpoofing(cropSquare(detected.bitmap, detected.scaledBox, SPOOF_CROP_SCALE, spoofInputSize))
         })
@@ -779,23 +762,23 @@ class SmartFaceEngine(context: Context) {
         // العمق: فشل مغلق (مهلة/فشل => لا فتح، وليس رفضاً مرئياً)
         if (depth3D == null) {
             session.onInconclusive()
-            diagStage = "العمق: لا نتيجة"
+            diagStage = "تعذّر تقدير هندسة الوجه"
             return CODE_KEEP_STILL
         }
         diagDepth = depth3D.nosePlaneRatio
-        if (!depth3D.isTrue3DFace) {
-            return reject(now, CODE_SPOOF_WARNING, "العمق ثلاثي الأبعاد")
+        if (!depth3D.plausible) {
+            return reject(now, CODE_SPOOF_WARNING, "هندسة الوجه")
         }
 
         run {
             diagSpoof = realScore
-            diagSpoofMin = profile.spoofReal
+            diagSpoofMin = profile.padThreshold(requireBlink)
             if (realScore < 0f) {
                 session.onInconclusive()
                 diagStage = "مكافحة التزييف: لا نتيجة"
                 return CODE_KEEP_STILL
             }
-            if (realScore < profile.spoofReal) {
+            if (!(realScore >= diagSpoofMin)) {
                 return reject(now, CODE_SPOOF_WARNING, "مكافحة التزييف")
             }
         }
@@ -822,7 +805,6 @@ class SmartFaceEngine(context: Context) {
             learnAdaptive(snapshot, targetPose, embedding, depth3D.nosePlaneRatio)
         }
 
-        feedbackListener?.onVerifySuccess()
         return CODE_SUCCESS
     }
 
@@ -903,13 +885,16 @@ class SmartFaceEngine(context: Context) {
 
     // ───────────────────────── العمق ثلاثي الأبعاد ─────────────────────────
 
-    class Depth3DMetrics(
+    class FaceGeometry(
         val nosePlaneRatio: Float,
         val verticalCurveRatio: Float,
-        val isTrue3DFace: Boolean
+        val plausible: Boolean
     )
 
-    private fun measureTrue3DFacialDepth(bitmap: Bitmap, box: Rect): Depth3DMetrics? {
+    private fun measureGeometry(source: Bitmap, bounds: Rect): FaceGeometry? {
+        // ML Kit mesh expects a selfie-sized face. Transform the detection into the same crop.
+        val box = Rect()
+        val bitmap = cropSquare(source, bounds, 1.58f, 256, box)
         val timeout = if (warmedUp) 380L else 1500L
         val meshes = runCatching {
             Tasks.await(meshDetector.process(InputImage.fromBitmap(bitmap, 0)), timeout, TimeUnit.MILLISECONDS)
@@ -936,11 +921,11 @@ class SmartFaceEngine(context: Context) {
 
         val eyeSocketRatio = (((leftEyeZ + rightEyeZ) * 0.5f) - noseTipZ) / faceWidth
 
-        val isTrue3D = horizontalRatio >= MIN_3D_NOSE_PLANE_RATIO &&
+        val plausible = horizontalRatio >= MIN_3D_NOSE_PLANE_RATIO &&
                 verticalRatio >= MIN_3D_VERTICAL_CURVE_RATIO &&
                 eyeSocketRatio >= MIN_3D_EYE_SOCKET_RATIO
 
-        return Depth3DMetrics(horizontalRatio, verticalRatio, isTrue3D)
+        return FaceGeometry(horizontalRatio, verticalRatio, plausible)
     }
 
     // ───────────────────────── نسيج الجلد والإضاءة ─────────────────────────
@@ -1035,56 +1020,38 @@ class SmartFaceEngine(context: Context) {
     )
 
     private fun detectFastNV21(nv21: ByteArray, width: Int, height: Int, requestedRotation: Int): DetectedFrame? {
-        val known = lastWorkingRotation
-        val probeAll = known == null || (noFaceStreak % NO_FACE_PROBE_EVERY == NO_FACE_PROBE_EVERY - 1)
-        val candidates: List<Int> = if (probeAll || known == null) {
-            listOfNotNull(requestedRotation, known, 270, 90, 0, 180).distinct()
-        } else {
-            listOf(known)
-        }
-        val timeout = if (warmedUp) 300L else 1500L
+        val rot = requestedRotation
+        val inputImage = InputImage.fromByteArray(nv21, width, height, rot, InputImage.IMAGE_FORMAT_NV21)
+        val faces = Tasks.await(faceDetector.process(inputImage), if (warmedUp) 500L else 2000L, TimeUnit.MILLISECONDS)
+        val primaryFace = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() } ?: return null
+        val step = if (primaryFace.boundingBox.width() >= 224) 2 else 1
+        val pixels = (width / step) * (height / step)
+        if (argbCache.size < pixels) argbCache = IntArray(pixels)
+        CameraPixels.upright(nv21, width, height, step, rot, argbCache)
+        val uprightWidth = (if (rot == 90 || rot == 270) height else width) / step
+        val rotated = Bitmap.createBitmap(argbCache, uprightWidth, pixels / uprightWidth, Bitmap.Config.ARGB_8888)
+        val invScale = 1f / step.toFloat()
 
-        for (rot in candidates) {
-            val inputImage = InputImage.fromByteArray(nv21, width, height, rot, InputImage.IMAGE_FORMAT_NV21)
-            val faces = runCatching {
-                Tasks.await(faceDetector.process(inputImage), timeout, TimeUnit.MILLISECONDS)
-            }.getOrNull()
+        val b = primaryFace.boundingBox
+        val scaledBox = Rect(
+            (b.left * invScale).toInt(),
+            (b.top * invScale).toInt(),
+            (b.right * invScale).toInt(),
+            (b.bottom * invScale).toInt()
+        )
+        return DetectedFrame(
+            bitmap = rotated,
+            scaledBox = scaledBox,
+            face = primaryFace,
+            invScale = invScale,
+            yaw = primaryFace.headEulerAngleY,
+            pitch = primaryFace.headEulerAngleX,
+            roll = primaryFace.headEulerAngleZ,
+            leftEyeOpen = primaryFace.leftEyeOpenProbability ?: -1f,
+            rightEyeOpen = primaryFace.rightEyeOpenProbability ?: -1f,
+            allFacesCount = faces.size
+        )
 
-            if (!faces.isNullOrEmpty()) {
-                noFaceStreak = 0
-                if (lastWorkingRotation != rot) {
-                    lastWorkingRotation = rot
-                    prefs.edit().putInt(KEY_CACHED_ROTATION, rot).apply()
-                }
-                val primaryFace = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() } ?: continue
-                val step = if (width >= 480) 2 else 1
-                val raw = fastNv21ToDownsampledBitmap(nv21, width, height, step) ?: return null
-                val rotated = rotateBitmap(raw, rot)
-                val invScale = 1f / step.toFloat()
-
-                val b = primaryFace.boundingBox
-                val scaledBox = Rect(
-                    (b.left * invScale).toInt(),
-                    (b.top * invScale).toInt(),
-                    (b.right * invScale).toInt(),
-                    (b.bottom * invScale).toInt()
-                )
-                return DetectedFrame(
-                    bitmap = rotated,
-                    scaledBox = scaledBox,
-                    face = primaryFace,
-                    invScale = invScale,
-                    yaw = primaryFace.headEulerAngleY,
-                    pitch = primaryFace.headEulerAngleX,
-                    roll = primaryFace.headEulerAngleZ,
-                    leftEyeOpen = primaryFace.leftEyeOpenProbability ?: -1f,
-                    rightEyeOpen = primaryFace.rightEyeOpenProbability ?: -1f,
-                    allFacesCount = faces.size
-                )
-            }
-        }
-        noFaceStreak++
-        return null
     }
 
     /**
@@ -1118,7 +1085,7 @@ class SmartFaceEngine(context: Context) {
     }
 
     /** قصّ مربع حول مركز الصندوق بمعامل scale، مرسوماً مباشرة في target×target. */
-    private fun cropSquare(source: Bitmap, box: Rect, scale: Float, target: Int): Bitmap {
+    private fun cropSquare(source: Bitmap, box: Rect, scale: Float, target: Int, mapped: Rect? = null): Bitmap {
         // Keep real context around the face. Black padding can dominate the PAD input.
         val side = min(min(source.width, source.height).toFloat(), max(box.width(), box.height()) * scale)
         val left = (box.exactCenterX() - side * .5f).coerceIn(0f, source.width - side)
@@ -1127,6 +1094,8 @@ class SmartFaceEngine(context: Context) {
         m.postTranslate(-left, -top)
         val s = target / max(1f, side)
         m.postScale(s, s)
+        mapped?.set(((box.left-left)*s).toInt(), ((box.top-top)*s).toInt(),
+            ((box.right-left)*s).toInt(), ((box.bottom-top)*s).toInt())
         val out = Bitmap.createBitmap(target, target, Bitmap.Config.ARGB_8888)
         Canvas(out).drawBitmap(source, m, cropPaint)
         return out
@@ -1164,47 +1133,6 @@ class SmartFaceEngine(context: Context) {
         }
         if (!output[0].all { it.isFinite() }) return null
         return l2Normalize(output[0])
-    }
-
-    private fun fastNv21ToDownsampledBitmap(nv21: ByteArray, width: Int, height: Int, step: Int): Bitmap? {
-        return try {
-            val frameSize = width * height
-            if (nv21.size < frameSize) return null
-            val outW = width / step
-            val outH = height / step
-            val argb = argbCache[0]?.takeIf { it.size == outW * outH }
-                ?: IntArray(outW * outH).also { argbCache[0] = it }
-            var outIdx = 0
-
-            for (j in 0 until height step step) {
-                if (outIdx >= argb.size) break
-                val uvRow = frameSize + (j shr 1) * width
-                for (i in 0 until width step step) {
-                    if (outIdx >= argb.size) break
-                    val yIdx = j * width + i
-                    val uvIdx = uvRow + (i and 1.inv())
-                    var y = (0xff and nv21[yIdx].toInt()) - 16
-                    if (y < 0) y = 0
-                    val v = if (uvIdx < nv21.size) (0xff and nv21[uvIdx].toInt()) - 128 else 0
-                    val u = if (uvIdx + 1 < nv21.size) (0xff and nv21[uvIdx + 1].toInt()) - 128 else 0
-
-                    val y1192 = 1192 * y
-                    val r = (y1192 + 1634 * v).coerceIn(0, 262143)
-                    val g = (y1192 - 833 * v - 400 * u).coerceIn(0, 262143)
-                    val b = (y1192 + 2066 * u).coerceIn(0, 262143)
-                    argb[outIdx++] = -0x1000000 or ((r shl 6) and 0xff0000) or ((g shr 2) and 0xff00) or ((b shr 10) and 0xff)
-                }
-            }
-            Bitmap.createBitmap(argb, outW, outH, Bitmap.Config.ARGB_8888)
-        } catch (e: Exception) {
-            null
-        }
-    }
-
-    private fun rotateBitmap(raw: Bitmap, rotation: Int): Bitmap {
-        if (rotation == 0) return raw
-        val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
-        return Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
     }
 
     /**
@@ -1274,7 +1202,7 @@ class SmartFaceEngine(context: Context) {
     // ───────────────────────── تخزين القوالب (مشفّر إلزامياً) ─────────────────────────
 
     /** @return true فقط إذا كُتب الملف مشفّراً بنجاح. لا حفظ نصّي أبداً. */
-    private fun saveTemplates(list: List<FaceTemplate>, stats: FloatArray): Boolean {
+    private fun saveTemplates(list: List<FaceTemplate>, stats: FloatArray, canCommit: () -> Boolean = { true }): Boolean {
         val dir = storageDir ?: return false
         val enc = encryptor ?: return false
         val saved: Boolean = synchronized(storeLock) {
@@ -1292,8 +1220,7 @@ class SmartFaceEngine(context: Context) {
                     Log.e(TAG, "encryption unavailable: refusing to store templates in plaintext")
                     false
                 } else {
-                    writeAtomically(File(dir, DB_FILE_NAME), encrypted)
-                    true
+                    writeAtomically(File(dir, DB_FILE_NAME), encrypted, canCommit)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to save templates", e)
@@ -1303,14 +1230,16 @@ class SmartFaceEngine(context: Context) {
         return saved
     }
 
-    private fun writeAtomically(target: File, bytes: ByteArray) {
+    private fun writeAtomically(target: File, bytes: ByteArray, canCommit: () -> Boolean): Boolean {
         val tmp = File(target.parentFile, target.name + ".tmp")
         try {
             tmp.outputStream().use { output ->
                 output.write(bytes)
                 output.fd.sync()
             }
+            if (!canCommit()) return false
             android.system.Os.rename(tmp.absolutePath, target.absolutePath)
+            return true
         } finally {
             tmp.delete()
         }

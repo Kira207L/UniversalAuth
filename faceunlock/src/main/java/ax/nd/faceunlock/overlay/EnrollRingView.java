@@ -19,9 +19,8 @@ public class EnrollRingView extends View {
     private final int doneColor;
     private final int errorColor;
 
-    private int stage = 0;
-    private int lastStage = 0;
-    private boolean faceFound = false;
+    private int stage = -1;
+    private int mask;
     private boolean error = false;
 
     private final Spring progress = new Spring(0.20f, 0.9f, 0f);
@@ -63,36 +62,20 @@ public class EnrollRingView extends View {
         tickPaint.setStrokeWidth(3.2f * density);
     }
 
-    /**
-     * @param stage     المرحلة الحالية 0..3 (4 = اكتمل التسجيل)
-     * @param yawSign   إشارة اتجاه الرأس المسجّلة في المرحلة الأولى
-     */
-    public void update(int stage, boolean faceFound, float yaw, float pitch, float yawSign, boolean error) {
-        this.faceFound = faceFound;
+    public void update(int accepted, int target, float amount, boolean error) {
         this.error = error;
-        faceVisible.setTarget(faceFound ? 1f : 0f);
-
-        if (stage < lastStage) {
-            // بدأ تسجيل جديد: أعد كل شيء
-            for (Spring s : done) {
-                s.snapTo(0f);
-            }
-            progress.snapTo(0f);
+        if (target != stage) progress.snapTo(0f);
+        stage = target;
+        if ((accepted & ~mask) != 0) {
+            pop.kick(accepted == 15 ? 5f : 3.2f);
+            haptic(accepted == 15);
         }
-        if (stage > lastStage) {
-            for (int s = lastStage; s < Math.min(stage, EnrollRingGeometry.STAGES); s++) {
-                done[s].setTarget(1f);
-            }
-            pop.kick(stage >= EnrollRingGeometry.STAGES ? 5f : 3.2f);
-            haptic(stage >= EnrollRingGeometry.STAGES);
-            progress.snapTo(0f);
+        mask = accepted;
+        for (int i = 0; i < done.length; i++) {
+            done[i].setTarget((mask & (1 << i)) != 0 ? 1f : 0f);
         }
-        this.stage = stage;
-        this.lastStage = stage;
-
-        float target = (stage >= EnrollRingGeometry.STAGES || !faceFound) ? 0f
-                : EnrollRingGeometry.headProgress(stage, yaw, pitch, yawSign);
-        progress.setTarget(target);
+        faceVisible.setTarget(target >= 0 ? 1f : 0f);
+        progress.setTarget(amount);
     }
 
     private void haptic(boolean strong) {
@@ -149,7 +132,7 @@ public class EnrollRingView extends View {
             float attention = current ? .6f + .4f * progress.get() : 0;
             int base = mix(inactiveColor, error ? errorColor : activeColor, attention);
             tickPaint.setColor(mix(base, doneColor, completed));
-            if (!current && i >= stage) tickPaint.setAlpha(110);
+            if (!current && (mask & (1 << i)) == 0) tickPaint.setAlpha(110);
             float breath = (float) Math.sin(wave * 2 * Math.PI);
             float width = current ? 6 + breath + 2 * faceVisible.get() : 4 + 2 * completed;
             tickPaint.setStrokeWidth((width + pop.get()) * density);

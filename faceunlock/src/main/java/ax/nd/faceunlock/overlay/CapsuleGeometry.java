@@ -59,16 +59,18 @@ public final class CapsuleGeometry {
     public static void layout(Layout o, float p, float holeLenPx, float holeDepthPx, float density) {
         float dp = density;
         float holeHalf = Math.min(holeLenPx, MAX_HOLE_LEN_DP * dp) * .5f;
-        float bottom = holeDepthPx > 0 ? holeDepthPx : 8 * dp;
+        boolean hole = holeLenPx > 0 && holeDepthPx > 0;
         float extension = Math.max(0f, p);
-        float targetWidth = Math.max(61f * dp, holeHalf + 37f * dp);
-        o.halfW = lerp(Math.max(7f * dp, holeHalf), targetWidth, (float) Math.sqrt(extension));
-        o.depth = lerp(1f, bottom + 35f * dp, extension);
+        // A hole in the panel and the lock sit side by side. A bezel camera needs no offset.
+        float width = hole ? Math.max(88f * dp, holeHalf + 56f * dp) : 74f * dp;
+        float height = hole ? Math.max(36f * dp, holeDepthPx + 2f * dp) : 32f * dp;
+        o.halfW = lerp(Math.max(8f * dp, holeHalf), width, (float) Math.sqrt(extension));
+        o.depth = lerp(1f, height, extension);
         o.radius = o.depth * .5f;
-        o.glyphU = 0;
-        o.glyphV = o.depth - 18f * dp * extension;
-        o.glyphR = GLYPH_R_DP * dp * (.55f + .45f * clamp01(p));
-        o.contentAlpha = smoothstep(.76f, .99f, p);
+        o.glyphU = hole ? holeHalf + 16f * dp : 0;
+        o.glyphV = Math.min(17f * dp, o.depth * .50f);
+        o.glyphR = GLYPH_R_DP * dp * (.48f + .52f * clamp01(p));
+        o.contentAlpha = smoothstep(.55f, .96f, p);
         o.pillAlpha = p > 0 ? 1 : 0;
     }
 
@@ -76,9 +78,17 @@ public final class CapsuleGeometry {
     public static void pill(PathSink s, Layout o, float bezelPx) {
         float w = o.halfW, h = o.depth;
         s.moveTo(-w, -bezelPx);
-        s.cubicTo(-.46f*w, -bezelPx, -.53f*w, h, 0, h);
-        s.cubicTo(.53f*w, h, .46f*w, -bezelPx, w, -bezelPx);
+        s.cubicTo(-.60f*w, -bezelPx, -.69f*w, h, 0, h);
+        s.cubicTo(.69f*w, h, .60f*w, -bezelPx, w, -bezelPx);
         s.close();
+    }
+
+    /** Bezel cameras do not appear in DisplayCutout. Tab A7 uses the long edge. */
+    public static int naturalEdge(String model, String device, int width, int height, int rotation) {
+        boolean tabA7 = model != null && (model.startsWith("SM-T505") || model.startsWith("SM-T500"))
+                || device != null && device.startsWith("gta4l");
+        boolean portrait = (rotation & 1) == 0 ? width < height : height < width;
+        return tabA7 && portrait ? EDGE_RIGHT : EDGE_TOP;
     }
 
     public static int rotatedEdge(int naturalEdge, int surfaceRotation) {

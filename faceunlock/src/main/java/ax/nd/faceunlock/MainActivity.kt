@@ -28,18 +28,16 @@ import androidx.core.widget.NestedScrollView
 import ax.nd.faceunlock.backend.SmartFaceEngine
 import ax.nd.faceunlock.backend.core.SecurityProfile
 import ax.nd.faceunlock.overlay.ChimePlayer
+import ax.nd.faceunlock.overlay.CapsuleGeometry
 import ax.nd.faceunlock.pref.Prefs
 import ax.nd.faceunlock.service.LockscreenFaceAuthService
-import ax.nd.faceunlock.service.RemoveFaceController
-import ax.nd.faceunlock.service.RemoveFaceControllerCallbacks
-import ax.nd.faceunlock.util.SharedUtil
+import ax.nd.faceunlock.service.FaceRuntime
+import ax.nd.faceunlock.util.Util
 import ax.nd.universalauth.xposed.common.XposedConstants
 import com.google.android.material.switchmaterial.SwitchMaterial
 import java.util.Locale
 
-class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
-
-    private var removeFaceController: RemoveFaceController? = null
+class MainActivity : AppCompatActivity() {
     private lateinit var smartPrefs: SharedPreferences
     private lateinit var sysPrefs: Prefs
     private lateinit var themedCtx: Context
@@ -147,7 +145,7 @@ class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
             setPadding(0, dp(12), 0, dp(4))
         })
         headerBox.addView(TextView(themedCtx).apply {
-            text = "تحقق محلي بالوجه ورمشة العين"
+            text = "تحقّق محلي بالوجه"
             textSize = 14f
             setTextColor(textSecondary)
             gravity = Gravity.CENTER
@@ -272,24 +270,38 @@ class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
         })
         securityGroup.addView(createHairlineDivider())
 
+        val duration = TextView(themedCtx)
+        val choices = intArrayOf(3, 5, 8)
+        fun seconds() = (SmartFaceEngine.scanDurationMs(this) / 1000).toInt()
+        duration.text = "${seconds()} ث"
+        securityGroup.addView(createValueRow("مهلة كل محاولة", duration) {
+            AlertDialog.Builder(themedCtx)
+                .setTitle("مهلة المسح قبل إغلاق الكاميرا")
+                .setSingleChoiceItems(choices.map { "$it ثوانٍ" }.toTypedArray(), choices.indexOf(seconds())) { dialog, index ->
+                    smartPrefs.edit().putInt(SmartFaceEngine.KEY_SCAN_SECONDS, choices[index]).apply()
+                    duration.text = "${seconds()} ث"
+                    dialog.dismiss()
+                }.setNegativeButton("إلغاء", null).show()
+        })
+        securityGroup.addView(createHairlineDivider())
         perfValueText = TextView(themedCtx)
-        securityGroup.addView(createValueRow("سرعة الفتح", perfValueText, showChevron = false) { })
+        securityGroup.addView(createValueRow("زمن التعرّف", perfValueText, showChevron = false) { })
         root.addView(securityGroup)
 
         root.addView(createSectionLabel("الانتباه والتفاعل الحي"))
         val smartGroup = createInsetGroup()
 
-        smartGroup.addView(TextView(themedCtx).apply {
-            text = "انظر إلى الكاميرا وارمش مرة واحدة. التحقق من الحيوية إلزامي. بعد بلوغ حد المحاولات، افتح الجهاز بالطريقة المعتادة لاستئناف المسح."
-            textSize = 14f
-            setTextColor(textSecondary)
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-        })
+        smartGroup.addView(createSmartToggleRow(
+            title = "اشتراط رمشة عند الفتح",
+            subtitle = "حماية إضافية من الصور المطبوعة. فحص العينين وكشف التزييف يعملان دائمًا",
+            key = SmartFaceEngine.KEY_REQUIRE_BLINK,
+            defaultVal = false
+        ))
         smartGroup.addView(createHairlineDivider())
 
         smartGroup.addView(createSmartToggleRow(
             title = "التعلّم التكيفي المستمر",
-            subtitle = "إضافة عينات بعد تحقق قوي مع إبقاء مرجع التسجيل إلزاميًا",
+            subtitle = "يضيف عيّنات بعد مطابقة قوية مع تفعيل الرمش فقط",
             key = SmartFaceEngine.KEY_ADAPTIVE,
             defaultVal = false
         ))
@@ -324,7 +336,7 @@ class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
         smartGroup.addView(createHairlineDivider())
 
         edgeValueText = TextView(themedCtx)
-        smartGroup.addView(createValueRow("موضع الكاميرا عند غياب بيانات الشاشة", edgeValueText) { showEdgePicker() })
+        smartGroup.addView(createValueRow("أين العدسة في وضع الشاشة الحالي؟", edgeValueText) { showEdgePicker() })
         smartGroup.addView(createHairlineDivider())
 
         val chimeRow = LinearLayout(themedCtx).apply {
@@ -358,26 +370,18 @@ class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
         val lockBehaviorGroup = createInsetGroup()
 
         lockBehaviorGroup.addView(createSysToggleRow(
-            title = "تخطي شاشة القفل مباشرة",
-            subtitle = "الانتقال للشاشة الرئيسية فوراً أو البقاء لقراءة الإشعارات",
-            initialVal = sysPrefs.bypassKeyguard.get(),
-            onChanged = { sysPrefs.bypassKeyguard.set(it) }
+            title = "الدخول مباشرة بعد التعرّف",
+            subtitle = "عند إيقافه تبقى شاشة القفل بعد التعرّف حتى تسحب للأعلى",
+            initialVal = sysPrefs.bypassKeyguard,
+            onChanged = { sysPrefs.bypassKeyguard = it }
         ))
         lockBehaviorGroup.addView(createHairlineDivider())
 
         lockBehaviorGroup.addView(createSysToggleRow(
             title = "التعرّف السريع عند إيقاظ الشاشة",
             subtitle = "بدء المسح فور الضغط على زر التشغيل قبل ظهور القفل",
-            initialVal = sysPrefs.earlyUnlockHook.get(),
-            onChanged = { sysPrefs.earlyUnlockHook.set(it) }
-        ))
-        lockBehaviorGroup.addView(createHairlineDivider())
-
-        lockBehaviorGroup.addView(createSysToggleRow(
-            title = "طلب رمز الدخول بعد إعادة التشغيل",
-            subtitle = "تعزيز الأمان بعد إقلاع الجهاز لأول مرة",
-            initialVal = sysPrefs.requirePinOnBoot.get(),
-            onChanged = { sysPrefs.requirePinOnBoot.set(it) }
+            initialVal = sysPrefs.earlyUnlockHook,
+            onChanged = { sysPrefs.earlyUnlockHook = it }
         ))
         lockBehaviorGroup.addView(createHairlineDivider())
 
@@ -394,7 +398,7 @@ class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
         animValueText = TextView(themedCtx).apply {
-            text = getAnimLabel(sysPrefs.unlockAnimation.get())
+            text = getAnimLabel(sysPrefs.unlockAnimation)
             textSize = 14.5f
             setTextColor(textSecondary)
             setPadding(0, 0, dp(6), 0)
@@ -409,8 +413,8 @@ class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
         root.addView(lockBehaviorGroup)
 
         root.addView(createSectionFootnote(
-            "طبقات الحماية: تحليل نسيج الجلد، هندسة الوجه ورمشة العين، نموذج ذكاء اصطناعي لكشف الصور والشاشات، ثم تأكيد على عدة إطارات حيّة متتالية. " +
-                    "لا يوجد نظام يعتمد كاميرا أمامية عادية وحدها يستحيل خداعه تماماً، ومستوى «أقصى» يرفع الصعوبة أكثر ويُبطئ الفتح قليلاً."
+            "يحتاج الفتح إلى مطابقة الوجه وفحص الحيوية في عدة إطارات. قد تُخدع الكاميرا العادية بصورة أو فيديو، خصوصًا دون رمش. " +
+                "بعد بلوغ حد المحاولات افتح الجهاز بالطريقة المعتادة لاستئناف المسح."
         ))
 
         scroll.addView(root)
@@ -464,12 +468,12 @@ class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
     private fun showUnlockAnimationPicker() {
         val labels = arrayOf("تلاشي ناعم", "إيقاظ وفتح فوري", "إيقاظ مع نبض")
         val values = arrayOf("mode_unlock_fading", "mode_wake_and_unlock", "mode_wake_and_unlock_pulsing")
-        val currentIdx = values.indexOf(sysPrefs.unlockAnimation.get()).coerceAtLeast(0)
+        val currentIdx = values.indexOf(sysPrefs.unlockAnimation).coerceAtLeast(0)
 
         AlertDialog.Builder(themedCtx)
             .setTitle("حركة فتح القفل")
             .setSingleChoiceItems(labels, currentIdx) { dialog, which ->
-                sysPrefs.unlockAnimation.set(values[which])
+                sysPrefs.unlockAnimation = values[which]
                 animValueText.text = labels[which]
                 dialog.dismiss()
             }
@@ -601,27 +605,16 @@ class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
     override fun onResume() {
         super.onResume()
         updateDashboardState()
-        // فحص ملفات النماذج في الخلفية (سريع) لعرض حالتها الحقيقية بدل افتراض سلامتها
-        Thread {
-            SmartFaceEngine.probeModels(applicationContext)
+        FaceRuntime.worker.execute {
+            runCatching { FaceRuntime.engine(applicationContext) }
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) updateModelStatusRow()
             }
-        }.start()
-    }
-
-    override fun onStop() {
-        super.onStop()
-        releaseRemoveFaceController()
+        }
     }
 
     private fun updateDashboardState() {
-        val faceId = SharedUtil(this).getIntValueByKey(AppConstants.SHARED_KEY_FACE_ID)
-        val flagged = faceId > -1
-        val hasTemplates = SmartFaceEngine.hasTemplatesOnDisk(getDir("faceunlock_data", Context.MODE_PRIVATE))
-        val isEnrolled = flagged && hasTemplates
-        val needsReEnroll = flagged && !hasTemplates
-
+        val isEnrolled = Util.isFaceUnlockEnrolled(this)
         val dotDrawable = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(if (isEnrolled) appleGreen else textSecondary)
@@ -645,17 +638,13 @@ class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
                 AlertDialog.Builder(themedCtx)
                     .setTitle("إعادة تعيين بيانات الوجه")
                     .setMessage("هل تريد حذف بصمة الوجه المسجلة؟")
-                    .setPositiveButton("حذف") { _, _ -> confirmChange(faceId) }
+                    .setPositiveButton("حذف") { _, _ -> confirmChange(remove = true) }
                     .setNegativeButton("إلغاء", null)
                     .show()
             }
         } else {
-            statusTitle.text = if (needsReEnroll) "يلزم إعادة إعداد الوجه" else "لم يتم إعداد الوجه بعد"
-            statusSubtitle.text = if (needsReEnroll) {
-                "تحسّنت صيغة البصمة في هذا الإصدار، أعد المسح مرة واحدة"
-            } else {
-                "ابدأ المسح من 4 زوايا لتفعيل فتح القفل بالوجه"
-            }
+            statusTitle.text = "لم يتم إعداد الوجه بعد"
+            statusSubtitle.text = "سجّل وجهك من أربع زوايا لتفعيل فتح القفل"
             enrollRowText.text = "إعداد التعرّف على الوجه"
 
             testRowText.alpha = 0.4f
@@ -729,11 +718,17 @@ class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
         else -> "متوازن"
     }
 
-    private fun edgeLabel(mode: String?): String = when (mode) {
-        "top" -> "أعلى الشاشة"
-        "right" -> "يمين الشاشة"
-        "bottom" -> "أسفل الشاشة"
-        "left" -> "يسار الشاشة"
+    private fun edgeLabel(mode: String?): String {
+        val natural = CapsuleGeometry.parseEdge(mode, -1)
+        if (natural < 0) return "تلقائي"
+        return currentEdgeLabel(CapsuleGeometry.rotatedEdge(natural, window.decorView.display?.rotation ?: 0))
+    }
+
+    private fun currentEdgeLabel(index: Int): String = when (index) {
+        0 -> "أعلى الشاشة"
+        1 -> "يمين الشاشة"
+        2 -> "أسفل الشاشة"
+        3 -> "يسار الشاشة"
         else -> "تلقائي"
     }
 
@@ -747,9 +742,9 @@ class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
 
     private fun showSecurityPicker() {
         val labels = arrayOf(
-            "متوازن: سريع، إطاران حيّان متتاليان",
-            "صارم: 3 إطارات وعتبات أعلى",
-            "أقصى: 4 إطارات، عينان مفتوحتان دائماً، بلا تعلّم تكيّفي"
+            "متوازن • إطاران متتاليان",
+            "صارم • 3 إطارات وعتبات أعلى",
+            "أقصى • 4 إطارات متتالية بلا تعلّم تكيّفي"
         )
         val current = smartPrefs.getInt(SmartFaceEngine.KEY_SECURITY_LEVEL, SecurityProfile.LEVEL_BALANCED).coerceIn(0, 2)
         AlertDialog.Builder(themedCtx)
@@ -765,15 +760,17 @@ class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
 
     private fun showEdgePicker() {
         val values = arrayOf("auto", "top", "right", "bottom", "left")
+        val rotation = window.decorView.display?.rotation ?: 0
+        val physical = Array(values.size) { i -> if (i == 0) "auto" else values[1 + ((i - 1 + rotation) % 4)] }
         val labels = Array(values.size) { i ->
-            if (i == 0) "تلقائي (حسب قطع الكاميرا في الشاشة)" else edgeLabel(values[i])
+            if (i == 0) "تلقائي حسب الجهاز وفتحة الشاشة" else currentEdgeLabel(i - 1)
         }
-        val current = values.indexOf(smartPrefs.getString(SmartFaceEngine.KEY_CAMERA_EDGE, "auto")).coerceAtLeast(0)
+        val current = physical.indexOf(smartPrefs.getString(SmartFaceEngine.KEY_CAMERA_EDGE, "auto")).coerceAtLeast(0)
         AlertDialog.Builder(themedCtx)
-            .setTitle("موضع الكاميرا عند غياب بيانات الشاشة")
+            .setTitle("أين العدسة في وضع الشاشة الحالي؟")
             .setSingleChoiceItems(labels, current) { dialog, which ->
-                smartPrefs.edit().putString(SmartFaceEngine.KEY_CAMERA_EDGE, values[which]).apply()
-                edgeValueText.text = edgeLabel(values[which])
+                smartPrefs.edit().putString(SmartFaceEngine.KEY_CAMERA_EDGE, physical[which]).apply()
+                edgeValueText.text = edgeLabel(physical[which])
                 dialog.dismiss()
             }
             .setNegativeButton("إلغاء", null)
@@ -856,31 +853,29 @@ class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
 
     private fun isAccessServiceEnabled(context: Context, accessibilityServiceClass: Class<*>): Boolean {
         val prefString = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-        val serviceName = accessibilityServiceClass.canonicalName
-        return prefString?.split(":")?.filter { it.isNotBlank() }?.any {
-            val slashIndex = it.indexOf('/')
-            val possibleServiceName = it.substring(slashIndex + 1)
-            possibleServiceName == serviceName || (it.substring(0, slashIndex) + possibleServiceName) == serviceName
+        val expected = android.content.ComponentName(context, accessibilityServiceClass)
+        return prefString?.split(":")?.any {
+            android.content.ComponentName.unflattenFromString(it) == expected
         } == true
     }
 
-    private var pendingRemoval: Int? = null
+    private var pendingRemoval = false
     private var pendingChange = false
     private val confirmDevice = registerForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (!pendingChange) return@registerForActivityResult
         pendingChange = false
-        val id = pendingRemoval
-        pendingRemoval = null
+        val remove = pendingRemoval
+        pendingRemoval = false
         if (result.resultCode == RESULT_OK) {
-            if (id == null) startActivity(Intent(this, SetupFaceIntroActivity::class.java))
-            else removeFace(id)
+            if (!remove) startActivity(Intent(this, SetupFaceIntroActivity::class.java))
+            else removeFace()
         }
     }
 
     @Suppress("DEPRECATION")
-    private fun confirmChange(removeId: Int? = null) {
+    private fun confirmChange(remove: Boolean = false) {
         val prompt = getSystemService(android.app.KeyguardManager::class.java)
             .createConfirmDeviceCredentialIntent("تأكيد الهوية", "أكّد قفل الجهاز لتغيير بيانات الوجه")
         if (prompt == null) {
@@ -888,32 +883,16 @@ class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
             return
         }
         pendingChange = true
-        pendingRemoval = removeId
+        pendingRemoval = remove
         confirmDevice.launch(prompt)
     }
 
-    private fun removeFace(faceId: Int) {
-        releaseRemoveFaceController()
-        removeFaceController = RemoveFaceController(this, faceId, this).apply { start() }
-    }
-
-    private fun releaseRemoveFaceController() {
-        removeFaceController?.stop()
-        removeFaceController = null
-    }
-
-    override fun onRemove() {
-        runOnUiThread {
-            Toast.makeText(this, "تمت إعادة تعيين بيانات الوجه", Toast.LENGTH_SHORT).show()
-            updateDashboardState()
-            releaseRemoveFaceController()
-        }
-    }
-
-    override fun onError(errId: Int, message: String) {
-        runOnUiThread {
-            Toast.makeText(this, "تعذّر الحذف: $message", Toast.LENGTH_LONG).show()
-            releaseRemoveFaceController()
+    private fun removeFace() {
+        FaceRuntime.remove(this) { ok ->
+            if (!isFinishing && !isDestroyed) {
+                Toast.makeText(this, if (ok) "حُذفت بيانات الوجه" else "تعذّر حذف بيانات الوجه", Toast.LENGTH_LONG).show()
+                updateDashboardState()
+            }
         }
     }
 

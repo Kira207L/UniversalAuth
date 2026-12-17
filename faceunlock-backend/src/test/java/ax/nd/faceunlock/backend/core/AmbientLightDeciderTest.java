@@ -54,12 +54,19 @@ public class AmbientLightDeciderTest {
     }
 
     @Test
-    public void darkRoomLatchesAfterSettleAndHold() {
+    public void darkRoomLatchesOnSensorEvenBeforeCamera() {
         AmbientLightDecider d = new AmbientLightDecider(true);
-        long t = run(d, WARMUP_DARK, 18, -1, 100, 40, 4000, 1.2f, 80);
-        assertTrue("must latch, got " + t, t > 0);
-        assertTrue("not before settle+hold (>=800), got " + t, t >= 800);
-        assertTrue("but promptly (<=1500), got " + t, t <= 1500);
+        d.begin(0);
+        d.onLux(12, 0.4f);
+        assertTrue(d.update(12));
+        assertEquals(80, run(d, WARMUP_DARK, 18, -1, 100, 40, 4000, 1.2f, 80));
+    }
+
+    @Test
+    public void cameraAloneReactsWithinFirstFewFrames() {
+        AmbientLightDecider d = new AmbientLightDecider(false);
+        long t = run(d, WARMUP_DARK, 18, -1, 50, 10, 1000, -1, 0);
+        assertTrue(t > 0 && t <= 300);
     }
 
     @Test

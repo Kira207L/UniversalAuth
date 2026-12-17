@@ -64,14 +64,14 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     private val density = resources.displayMetrics.density
 
     // ── النوابض (كلها مُطبَّعة 0..1) ──
-    private val appearIn = Spring(0.42f, 0.72f, 0f)   // ظهور بارتداد خفيف (~4%)
-    private val appearOut = Spring(0.30f, 1.0f, 0f)   // اختفاء حرج بلا ارتداد: يعود سلساً إلى الكاميرا
+    private val appearIn = Spring(0.71f, 0.72f, 0f)   // ظهور بارتداد خفيف (~4%)
+    private val appearOut = Spring(0.56f, .92f, 0f)   // اختفاء حرج بلا ارتداد: يعود سلساً إلى الكاميرا
     private val engage = Spring(0.28f, 1.0f, 0f)      // تشديد أقواس الوجه عند اكتشافه
-    private val lockMorph = Spring(0.32f, 0.9f, 0f)   // وجه → قفل
-    private val lift = Spring(0.20f, 0.55f, 0f)       // رفع ذراع القفل (ارتداد "نقرة" الإغلاق)
-    private val swing = Spring(0.30f, 0.75f, 0f)      // تأرجح الفتح
+    private val lockMorph = Spring(0.41f, 0.85f, 0f)   // وجه → قفل
+    private val lift = Spring(0.26f, 0.66f, 0f)       // رفع ذراع القفل (ارتداد "نقرة" الإغلاق)
+    private val swing = Spring(0.47f, 0.77f, 0f)      // تأرجح الفتح
     private val pulse = Spring(0.50f, 1.0f, 0f)       // نبضة النجاح
-    private val fill = Spring(0.36f, 1.0f, 0f)        // إضاءة الشاشة
+    private val fill = Spring(0.13f, 1.0f, 0f)        // إضاءة الشاشة
     private val glide = Spring(0.24f, 0.7f, 0f)       // انزلاق الرفض نحو الحافة
 
     // ── الحالة ──
@@ -219,7 +219,7 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
         ensureRunning()
     }
 
-    /** رفض: قفل يرفع ذراعه 28% ثم ينغلق بنقرة، مع انزلاق خفيف نحو الحافة (مرة كل دورتي رفض). */
+    /** رفض: قفل يرفع ذراعه 10% ثم ينغلق بنقرة، مع انزلاق خفيف نحو الحافة (مرة كل دورتي رفض). */
     fun playReject() {
         if (!capsuleEnabled || phase != Phase.SCANNING || retracting) return
         phase = Phase.REJECT
@@ -228,7 +228,7 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
             stretch.kick(-7f)
         }
         lockMorph.setTarget(1f)
-        lift.setTarget(0.28f)
+        lift.setTarget(0.10f)
         glide.setTarget(1f)
         schedule(0.26f) {
             lift.setTarget(0f)
@@ -253,14 +253,26 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
             ensureRunning()
             return
         }
-        lockMorph.setTarget(1f)
-        schedule(0.11f) {
-            stretch.kick(8f)
+        // Let a fast recognition finish expanding before drawing the lock.
+        val lead = maxOf(0f, .35f - clock)
+        fill.setTarget(0f)
+        schedule(lead) {
+            lockMorph.setTarget(1f)
+            stretch.kick(-3f)
+        }
+        schedule(lead + .21f) {
+            lift.setTarget(.41f)
+            stretch.kick(6f)
+        }
+        schedule(lead + .32f) {
             swing.setTarget(1f)
             pulse.setTarget(1f)
         }
-        schedule(0.12f) { fill.setTarget(0f) }
-        schedule(0.56f) { retract(onFinished) }
+        schedule(lead + .56f) {
+            lift.setTarget(.26f)
+            stretch.kick(-3f)
+        }
+        schedule(lead + .91f) { retract(onFinished) }
         ensureRunning()
     }
 
@@ -307,12 +319,9 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     private fun stepAll(dt: Float) {
         clock += dt
 
-        if (events.isNotEmpty()) {
-            val due = events.filter { it.at <= clock }
-            if (due.isNotEmpty()) {
-                events.removeAll(due)
-                for (e in due) e.action()
-            }
+        var index = 0
+        while (index < events.size) {
+            if (events[index].at <= clock) events.removeAt(index).action() else index++
         }
 
         appearIn.step(dt)
@@ -405,9 +414,10 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
             return
         }
         surfaceRotation = display?.rotation ?: surfaceRotation
-        val natural = CapsuleGeometry.parseEdge(edgeMode, CapsuleGeometry.EDGE_TOP)
-        anchor = CapsuleGeometry.fromCutouts(cutoutRects, w, h)
-            ?: CapsuleGeometry.centered(CapsuleGeometry.rotatedEdge(natural, surfaceRotation), w, h)
+        val natural = CapsuleGeometry.naturalEdge(android.os.Build.MODEL, android.os.Build.DEVICE, w, h, surfaceRotation)
+        val edge = CapsuleGeometry.rotatedEdge(CapsuleGeometry.parseEdge(edgeMode, natural), surfaceRotation)
+        val cutout = CapsuleGeometry.fromCutouts(cutoutRects, w, h)
+        anchor = cutout?.takeIf { edgeMode == "auto" || it.edge == edge } ?: CapsuleGeometry.centered(edge, w, h)
     }
 
     // ───────────────────────── الرسم ─────────────────────────
@@ -439,7 +449,7 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
         val deformation = (breath + stretch.get() * .38f - glide.get() * .05f) * p
         CapsuleGeometry.layout(geo, p, a.holeLen, a.holeDepth, density)
         geo.depth += deformation * 28f * density
-        geo.glyphV += deformation * 19f * density
+        geo.glyphV += deformation * 14f * density
         geo.halfW *= 1f - deformation * .3f + .025f * shake.get()
 
         canvas.save()
@@ -491,7 +501,7 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
             val pv = pulse.get()
             if (pv > 0.01f && pv < 0.995f) {
                 ringPaint.alpha = (255f * 0.38f * (1f - pv)).toInt().coerceIn(0, 255)
-                canvas.drawCircle(geo.glyphU, geo.glyphV, geo.glyphR * (1.05f + 1.5f * pv), ringPaint)
+                canvas.drawCircle(geo.glyphU, geo.glyphV, geo.glyphR * (1.03f + .40f * pv), ringPaint)
             }
         }
         canvas.restore()
@@ -544,7 +554,7 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
         if (alpha <= 0.01f) return
         val openAmt = swing.get()
         shackleSink.reset()
-        GlyphPaths.lockShackle(shackleSink, lift.get() + 0.05f * openAmt, 44f * openAmt)
+        GlyphPaths.lockShackle(shackleSink, lift.get(), 168f * openAmt)
         bodySink.reset()
         GlyphPaths.lockBody(bodySink)
         keyDotSink.reset()
@@ -554,6 +564,8 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
 
         canvas.save()
         val sc = 0.8f + 0.2f * morph
+        canvas.translate(.15f * openAmt, .13f * lift.get())
+        canvas.rotate(-3f * swing.velocity().coerceIn(-1f, 1f))
         canvas.scale(sc, sc)
         val a255 = (255f * alpha).toInt().coerceIn(0, 255)
         glyphStroke.alpha = a255

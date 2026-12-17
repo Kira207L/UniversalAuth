@@ -8,12 +8,12 @@ import android.content.res.Configuration;
 import android.net.Uri;
 import android.util.Log;
 
-import ax.nd.faceunlock.AppConstants;
+import ax.nd.faceunlock.backend.SmartFaceEngine;
 
 import java.lang.reflect.InvocationTargetException;
 
 public class Util {
-    public static final boolean DEBUG = true;
+    public static final boolean DEBUG = false;
     private static final String TAG = Util.class.getSimpleName();
 
     public static void setFaceUnlockAvailable(Context context) {
@@ -21,8 +21,7 @@ public class Util {
     }
 
     public static boolean isFaceUnlockEnrolled(Context context) {
-        SharedUtil sharedUtil = new SharedUtil(context);
-        return sharedUtil.getIntValueByKey(AppConstants.SHARED_KEY_FACE_ID) > 0 && sharedUtil.getByteArrayValueByKey(AppConstants.SHARED_KEY_ENROLL_TOKEN) != null;
+        return SmartFaceEngine.hasTemplatesOnDisk(context.getDir("faceunlock_data", 0));
     }
 
     public static boolean isFaceUnlockDisabledByDPM(Context context) {
@@ -38,11 +37,11 @@ public class Util {
     }
 
     public static int getUserId(Context context) {
+        if (android.os.Process.myUserHandle().equals(android.os.UserHandle.getUserHandleForUid(0))) return 0;
         try {
             return (Integer) Context.class.getDeclaredMethod("getUserId", new Class[0]).invoke(context, new Object[0]);
         } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException e) {
-            e.printStackTrace();
-            return 0;
+            return -1;
         }
     }
 
@@ -56,12 +55,5 @@ public class Util {
                 .setAction("android.settings.APPLICATION_DETAILS_SETTINGS")
                 .setData(Uri.fromParts("package", activity.getPackageName(), null));
         activity.startActivityForResult(intent, requestCode);
-    }
-
-    public static boolean isByPassLockScreenAvailable(Context context) {
-        // TODO Allow customization on whether or not to skip lock screen
-        return true;
-//        return !context.getResources().getBoolean(
-//                com.android.internal.R.bool.config_faceAuthOnlyOnSecurityView);
     }
 }

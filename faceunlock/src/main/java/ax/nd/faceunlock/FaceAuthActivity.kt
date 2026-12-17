@@ -50,6 +50,7 @@ class FaceAuthActivity : AppCompatActivity(), FaceAuthServiceCallbacks {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         val pageBg = if (dark) Color.parseColor("#000000") else Color.parseColor("#F2F2F7")
         val cardBg = if (dark) Color.parseColor("#1C1C1E") else Color.WHITE
@@ -79,7 +80,7 @@ class FaceAuthActivity : AppCompatActivity(), FaceAuthServiceCallbacks {
         })
 
         statusView = TextView(this).apply {
-            text = "انظر إلى الكاميرا وارمش مرة واحدة…"
+            text = prompt()
             textSize = 18f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(primary)
@@ -145,7 +146,7 @@ class FaceAuthActivity : AppCompatActivity(), FaceAuthServiceCallbacks {
     private fun beginScan() {
         finished = false
         startElapsed = SystemClock.elapsedRealtime()
-        statusView.text = "انظر إلى الكاميرا وارمش مرة واحدة…"
+        statusView.text = prompt()
         statusView.setTextColor(primary)
         controller?.start()
     }
@@ -189,11 +190,15 @@ class FaceAuthActivity : AppCompatActivity(), FaceAuthServiceCallbacks {
             statusView.text = if (errId == BiometricFaceConstants.FACE_ERROR_TIMEOUT) {
                 "انتهت المهلة دون تعرّف. اضغط «إعادة المحاولة»"
             } else {
-                "تعذّر التعرّف (رمز $errId). اضغط «إعادة المحاولة»"
+                "$message. اضغط «إعادة المحاولة»"
             }
             statusView.setTextColor(badColor)
         }
     }
+
+    private fun prompt() = if (getSharedPreferences(SmartFaceEngine.PREFS_NAME, MODE_PRIVATE)
+            .getBoolean(SmartFaceEngine.KEY_REQUIRE_BLINK, false)) "انظر إلى الشاشة وارمش مرة واحدة"
+        else "انظر إلى الشاشة بعينين مفتوحتين"
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }

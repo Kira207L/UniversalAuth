@@ -93,31 +93,21 @@ public final class GlyphPaths {
         s.lineTo(0f, 0.55f + LOCK_DY);
     }
 
-    /**
-     * ذراع القفل.
-     *
-     * @param lift   رفع رأسي كنسبة من {@link #SHACKLE_HEIGHT} (0 مغلق، 0.28 = رفعة الرفض، 1 = أقصى)
-     * @param swingDeg تأرجح بالدرجات حول قاعدة الساق اليسرى (0 مغلق، ~28 = مفتوح)
-     */
+    /** Raised shackle pivots out of the screen around its fixed left pin.
+     * Horizontal foreshortening and a small perspective offset suggest depth. */
     public static void lockShackle(PathSink s, float lift, float swingDeg) {
-        final float px = -0.30f;
-        final float py = 0.08f + LOCK_DY;
-        final float dy = -lift * SHACKLE_HEIGHT;
-        final double a = -Math.toRadians(swingDeg);
-        final float cs = (float) Math.cos(a);
-        final float sn = (float) Math.sin(a);
-
-        float[] p0 = xf(-0.30f, 0.08f + LOCK_DY, px, py, cs, sn, dy);
-        float[] p1 = xf(-0.30f, -0.24f + LOCK_DY, px, py, cs, sn, dy);
-        float[] c1 = xf(-0.30f, -0.64f + LOCK_DY, px, py, cs, sn, dy);
-        float[] c2 = xf(0.30f, -0.64f + LOCK_DY, px, py, cs, sn, dy);
-        float[] p2 = xf(0.30f, -0.24f + LOCK_DY, px, py, cs, sn, dy);
-        float[] p3 = xf(0.30f, 0.08f + LOCK_DY, px, py, cs, sn, dy);
-
-        s.moveTo(p0[0], p0[1]);
-        s.lineTo(p1[0], p1[1]);
-        s.cubicTo(c1[0], c1[1], c2[0], c2[1], p2[0], p2[1]);
-        s.lineTo(p3[0], p3[1]);
+        float pin = -.30f;
+        float base = .08f + LOCK_DY;
+        float dy = -lift * SHACKLE_HEIGHT;
+        double angle = Math.toRadians(swingDeg);
+        float right = pin + .60f * (float) Math.cos(angle);
+        float tilt = -.14f * (float) Math.sin(angle);
+        float neck = -.24f + LOCK_DY + dy;
+        float crown = -.64f + LOCK_DY + dy;
+        s.moveTo(pin, base);
+        s.lineTo(pin, neck);
+        s.cubicTo(pin, crown, right, crown + tilt, right, neck + tilt);
+        s.lineTo(right, base + dy + tilt);
     }
 
     /** علامة صح بقص تدريجي progress ∈ [0,1] (لواجهة التسجيل). */
@@ -164,12 +154,6 @@ public final class GlyphPaths {
         s.lineTo(l, t + rad);
         s.cubicTo(l, t + rad - k, l + rad - k, t, l + rad, t);
         s.close();
-    }
-
-    private static float[] xf(float x, float y, float px, float py, float cs, float sn, float dy) {
-        float rx = x - px;
-        float ry = y - py;
-        return new float[]{px + rx * cs - ry * sn, py + rx * sn + ry * cs + dy};
     }
 
     private static float clamp(float v, float lo, float hi) {

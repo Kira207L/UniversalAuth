@@ -7,7 +7,6 @@
 
     <style name="AppTheme" parent="@style/AppBaseTheme">
         <item name="android:windowIsTranslucent">true</item>
-        <item name="md_color_button_text">?android:textColorPrimary</item>
     </style>
 
     <style name="AppTheme.AlertDialog" parent="@android:style/Theme.DeviceDefault.Light.Dialog.Alert">

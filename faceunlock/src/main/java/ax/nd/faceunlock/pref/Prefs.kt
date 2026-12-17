@@ -1,17 +1,17 @@
 package ax.nd.faceunlock.pref
 
 import android.content.Context
-import androidx.preference.PreferenceManager
-import com.fredporciuncula.flow.preferences.FlowSharedPreferences
 
 class Prefs(context: Context) {
-    private val sharedPreferences = PreferenceManager.getDefaultSharedPreferences(context)
-    private val flowPrefs = FlowSharedPreferences(sharedPreferences)
-
-    val preloadFace = flowPrefs.getBoolean(PrefKeys.PRELOAD_FACE, true)
-    val unlockAnimation = flowPrefs.getString(PrefKeys.UNLOCK_ANIMATION, "mode_unlock_fading")
-    val earlyUnlockHook = flowPrefs.getBoolean(PrefKeys.EARLY_UNLOCK_HOOK, false)
-    val requirePinOnBoot = flowPrefs.getBoolean(PrefKeys.REQUIRE_PIN_ON_BOOT, false)
-    val bypassKeyguard = flowPrefs.getBoolean(PrefKeys.BYPASS_KEYGUARD, true)
-    val showStatusText = flowPrefs.getBoolean(PrefKeys.SHOW_STATUS_TEXT, true)
+    // Retain the default preference file used by previous Astra versions.
+    val store = context.getSharedPreferences("${context.packageName}_preferences", Context.MODE_PRIVATE)
+    var unlockAnimation: String
+        get() = store.getString(PrefKeys.UNLOCK_ANIMATION, null) ?: "mode_unlock_fading"
+        set(value) { store.edit().putString(PrefKeys.UNLOCK_ANIMATION, value).apply() }
+    var earlyUnlockHook: Boolean
+        get() = store.getBoolean(PrefKeys.EARLY_UNLOCK_HOOK, false)
+        set(value) { store.edit().putBoolean(PrefKeys.EARLY_UNLOCK_HOOK, value).apply() }
+    var bypassKeyguard: Boolean
+        get() = store.getBoolean(PrefKeys.BYPASS_KEYGUARD, true)
+        set(value) { store.edit().putBoolean(PrefKeys.BYPASS_KEYGUARD, value).apply() }
 }

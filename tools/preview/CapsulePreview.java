@@ -39,7 +39,7 @@ public class CapsulePreview {
         float swing = 0f;
         float pulse = -1f;     // <0 بلا نبضة
         float sweep = Float.NaN; // موضع شريط المسح [-1..1] أو NaN
-        float dots = 0.5f;
+        float shake, stretch, breath, turn;
     }
 
     static final float DENSITY = 3.0f;
@@ -59,14 +59,18 @@ public class CapsulePreview {
         g.fillRect(0, 0, W, H);
 
         // فتحة الكاميرا (ثقب)
-        float holeLen = 14f * DENSITY, holeDepth = 36f * DENSITY;
-        CapsuleGeometry.Anchor a = (edge == CapsuleGeometry.EDGE_TOP)
+        float holeLen = 0f, holeDepth = 0f;
+        CapsuleGeometry.Anchor a = (edge == CapsuleGeometry.EDGE_TOP || edge == CapsuleGeometry.EDGE_BOTTOM)
                 ? new CapsuleGeometry.Anchor(edge, W / 2f, holeLen, holeDepth, true)
                 : new CapsuleGeometry.Anchor(edge, H / 2f, holeLen, holeDepth, true);
 
         CapsuleGeometry.Layout L = new CapsuleGeometry.Layout();
         CapsuleGeometry.layout(L, s.p, a.holeLen, a.holeDepth, DENSITY);
 
+        float warp = (s.breath + s.stretch * .38f) * s.p;
+        L.depth += warp * 28f * DENSITY;
+        L.glyphV += warp * 14f * DENSITY;
+        L.halfW *= 1f - warp * .3f + .025f * s.shake;
         AffineTransform screen = g.getTransform();
         // إحداثيات محلية -> الشاشة
         double theta;
@@ -80,7 +84,7 @@ public class CapsulePreview {
 
         // الثقب: دائرة سوداء في الإحداثيات المحلية (u=0، v≈ نصف العمق)
         g.setColor(Color.BLACK);
-        float holeR = 7f * DENSITY;
+        float holeR = holeLen / 2f;
         g.fill(new Ellipse2D.Float(-holeR, holeDepth * 0.5f - holeR - 3 * DENSITY, holeR * 2, holeR * 2));
 
         // الحبّة
@@ -93,7 +97,10 @@ public class CapsulePreview {
         AffineTransform local = g.getTransform();
         g.translate(L.glyphU, L.glyphV);
         g.rotate(-theta);
-        g.scale(L.glyphR, L.glyphR);
+        g.translate(s.shake * 4f * DENSITY, 0);
+        g.rotate(Math.toRadians(s.shake * 10f));
+        float r = L.glyphR * (1 + s.stretch * .35f + s.lock * .17f);
+        g.scale(r, r);
         drawGlyph(g, s, alpha);
         g.setTransform(local);
 
@@ -102,7 +109,7 @@ public class CapsulePreview {
             g.translate(L.glyphU, L.glyphV);
             g.setColor(new Color(1f, 1f, 1f, clamp(0.38f * (1f - s.pulse))));
             g.setStroke(new BasicStroke(1.2f * DENSITY * 0.6f));
-            float rr = L.glyphR * (1.05f + 1.5f * s.pulse);
+            float rr = L.glyphR * (1.03f + .40f * s.pulse);
             g.draw(new Ellipse2D.Float(-rr, -rr, rr * 2, rr * 2));
         }
 
@@ -122,9 +129,9 @@ public class CapsulePreview {
         float faceA = alpha * (1f - s.lock);
         if (faceA > 0.01f) {
             AffineTransform t = g.getTransform();
-            float sc = 1f - 0.2f * s.lock;
+            float sc = 1f - 0.06f * s.lock;
             g.scale(sc, sc);
-            P2D br = new P2D(); GlyphPaths.brackets(br, s.inset);
+            P2D br = new P2D(); GlyphPaths.morphFrame(br, s.inset, s.lock);
             P2D ey = new P2D(); GlyphPaths.eyes(ey, s.blink);
             P2D no = new P2D(); GlyphPaths.nose(no);
             P2D mo = new P2D(); GlyphPaths.mouth(mo);
@@ -144,6 +151,8 @@ public class CapsulePreview {
         float lockA = alpha * s.lock;
         if (lockA > 0.01f) {
             AffineTransform t = g.getTransform();
+            g.translate(.15f * s.swing / 168f, .13f * s.lift);
+            g.rotate(Math.toRadians(s.turn));
             float sc = 0.8f + 0.2f * s.lock;
             g.scale(sc, sc);
             g.setColor(new Color(1f, 1f, 1f, clamp(lockA)));
@@ -181,12 +190,12 @@ public class CapsulePreview {
                 st("5 رمشة", 1f, 0.12f, 1f, 0, 0, 0, -1, Float.NaN),
                 st("6 تحوّل لقفل", 1f, 0.12f, 0, 0.5f, 0, 0, -1, Float.NaN),
                 st("7 رفض: قفل", 1f, 0.02f, 0, 1f, 0, 0, -1, Float.NaN),
-                st("8 رفض: رفع 28%", 1f, 0.02f, 0, 1f, 0.28f, 0, -1, Float.NaN),
-                st("9 فتح", 1f, 0.02f, 0, 1f, 0.05f, 30f, 0.25f, Float.NaN),
-                st("10 نبضة", 1f, 0.02f, 0, 1f, 0.05f, 30f, 0.75f, Float.NaN),
+                st("8 رفض: رفع بسيط", 1f, 0.02f, 0, 1f, 0.10f, 0, -1, Float.NaN),
+                st("9 فتح", 1f, 0.02f, 0, 1f, 0.26f, 168f, 0.25f, Float.NaN),
+                st("10 نبضة", 1f, 0.02f, 0, 1f, 0.26f, 168f, 0.75f, Float.NaN),
         };
 
-        int tw = 330 * 2 / 2 + 130, th = 230;
+        int tw = 510, th = 192;
         int cols = 5, rows = 4;           // صفان للداكن وصفان للإضاءة الفاتحة
         BufferedImage img = new BufferedImage(cols * tw, rows * th, BufferedImage.TYPE_INT_RGB);
         Graphics2D g = img.createGraphics();
@@ -203,13 +212,13 @@ public class CapsulePreview {
         // حواف أخرى: اليمين (التعيين القديم عند ROTATION_0) واليسار والأسفل
         int[] edges = {CapsuleGeometry.EDGE_RIGHT, CapsuleGeometry.EDGE_LEFT, CapsuleGeometry.EDGE_BOTTOM};
         String[] en = {"RIGHT", "LEFT", "BOTTOM"};
-        BufferedImage img2 = new BufferedImage(3 * 520, 330, BufferedImage.TYPE_INT_RGB);
+        BufferedImage img2 = new BufferedImage(3 * 520, 520, BufferedImage.TYPE_INT_RGB);
         Graphics2D g2 = img2.createGraphics();
         g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
         g2.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
         for (int i = 0; i < 3; i++) {
             State s = st(en[i] + " - مسح", 1f, 0.12f, 0, 0, 0, 0, -1, 0.2f);
-            drawTile(g2, i * 520, 0, 520, 330, i == 1, edges[i], s);
+            drawTile(g2, i * 520, 0, 520, 520, i == 1, edges[i], s);
         }
         g2.dispose();
         ImageIO.write(img2, "png", new File(outDir, "capsule_edges.png"));
@@ -226,7 +235,7 @@ public class CapsulePreview {
                 st("", 1f, 0.14f, 0, 0, 0, 0, -1, 0.1f),
                 st("", 1f, 0.02f, 0, 1f, 0, 0, -1, Float.NaN),
                 st("", 1f, 0.02f, 0, 1f, 0.28f, 0, -1, Float.NaN),
-                st("", 1f, 0.02f, 0, 1f, 0.05f, 30f, -1, Float.NaN)};
+                st("", 1f, 0.02f, 0, 1f, 0.26f, 168f, -1, Float.NaN)};
         for (int i = 0; i < 5; i++) {
             AffineTransform t0 = g3.getTransform();
             g3.translate(i * 220 + 110, 120);
