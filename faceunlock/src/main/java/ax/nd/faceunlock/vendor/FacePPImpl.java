@@ -4,8 +4,6 @@ import android.content.Context;
 import android.util.Log;
 
 import ax.nd.faceunlock.AppConstants;
-import ax.nd.faceunlock.R;
-import ax.nd.faceunlock.util.ConUtil;
 import ax.nd.faceunlock.util.SharedUtil;
 import ax.nd.faceunlock.util.Util;
 import ax.nd.faceunlock.backend.CustomUnlockEncryptor;
@@ -40,21 +38,7 @@ public class FacePPImpl {
             if (!dir.exists()) {
                 dir.mkdirs();
             }
-            String raw = ConUtil.getRaw(mContext, ax.nd.faceunlock.backend.R.raw.model_file, "model", "model_file", z);
-            if (raw == null) {
-                Log.e(TAG, "Unavalibale memory, init failed, stop self");
-                return;
-            }
-            String raw2 = ConUtil.getRaw(mContext, ax.nd.faceunlock.backend.R.raw.panorama_mgb, "model", "panorama_mgb", z);
             FaceUnlockVendorImpl.getInstance().initHandle(dir.getAbsolutePath(), new CustomUnlockEncryptor());
-            long initAllWithPath = FaceUnlockVendorImpl.getInstance().initAllWithPath(raw2, "", raw);
-            if (Util.DEBUG) {
-                Log.i(TAG, "init stop");
-            }
-            if (initAllWithPath != 0) {
-                Log.e(TAG, "init failed, stop self");
-                return;
-            }
             if (z) {
                 restoreFeature();
                 mShareUtil.saveStringValue(AppConstants.SHARED_KEY_SDK_VERSION, SDK_VERSION);

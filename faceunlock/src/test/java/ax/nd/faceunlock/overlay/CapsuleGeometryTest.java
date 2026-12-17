@@ -23,6 +23,8 @@ public class CapsuleGeometryTest {
         assertTrue("glyph inside vertically (bottom)", l.glyphV + l.glyphR <= l.depth - margin);
         assertTrue("glyph inside vertically (top)", l.glyphV - l.glyphR >= margin);
         assertTrue("compact: total width under 130dp", l.halfW * 2f <= 130f * D);
+        assertEquals(0f, l.glyphU, 0f);
+        assertTrue(l.glyphV - l.glyphR > 36 * D);
         assertEquals(1.0, l.contentAlpha, 1e-6);
     }
 
@@ -91,11 +93,12 @@ public class CapsuleGeometryTest {
     }
 
     @Test
-    public void legacyMappingAndParsing() {
-        assertEquals(CapsuleGeometry.EDGE_RIGHT, CapsuleGeometry.legacyEdgeForRotation(0));
-        assertEquals(CapsuleGeometry.EDGE_TOP, CapsuleGeometry.legacyEdgeForRotation(1));
-        assertEquals(CapsuleGeometry.EDGE_LEFT, CapsuleGeometry.legacyEdgeForRotation(2));
-        assertEquals(CapsuleGeometry.EDGE_BOTTOM, CapsuleGeometry.legacyEdgeForRotation(3));
+    public void rotationMappingAndParsing() {
+        assertEquals(CapsuleGeometry.EDGE_TOP, CapsuleGeometry.rotatedEdge(0, 0));
+        assertEquals(CapsuleGeometry.EDGE_LEFT, CapsuleGeometry.rotatedEdge(0, 1));
+        assertEquals(CapsuleGeometry.EDGE_BOTTOM, CapsuleGeometry.rotatedEdge(0, 2));
+        assertEquals(CapsuleGeometry.EDGE_RIGHT, CapsuleGeometry.rotatedEdge(0, 3));
+        assertEquals(CapsuleGeometry.EDGE_TOP, CapsuleGeometry.rotatedEdge(1, 1));
         assertEquals(CapsuleGeometry.EDGE_TOP, CapsuleGeometry.parseEdge("top", 9));
         assertEquals(CapsuleGeometry.EDGE_LEFT, CapsuleGeometry.parseEdge("left", 9));
         assertEquals(9, CapsuleGeometry.parseEdge("auto", 9));

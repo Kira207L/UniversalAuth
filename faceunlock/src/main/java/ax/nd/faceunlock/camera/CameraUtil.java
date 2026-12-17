@@ -2,9 +2,6 @@ package ax.nd.faceunlock.camera;
 
 import android.content.Context;
 import android.hardware.Camera;
-import android.hardware.camera2.CameraAccessException;
-import android.hardware.camera2.CameraCharacteristics;
-import android.hardware.camera2.CameraManager;
 
 import ax.nd.faceunlock.R;
 
@@ -25,27 +22,26 @@ public class CameraUtil {
         return arrayList.get(0);
     }
 
+    @SuppressWarnings("deprecation")
+    public static int imageRotation(Context context, int id) {
+        Camera.CameraInfo info = new Camera.CameraInfo();
+        Camera.getCameraInfo(id, info);
+        int rotation = context.getSystemService(android.view.WindowManager.class)
+                .getDefaultDisplay().getRotation() * 90;
+        return (info.orientation + rotation) % 360;
+    }
+
+    @SuppressWarnings("deprecation")
     public static int getFrontFacingCameraId(Context context) {
         int overrideCamId = context.getResources().getInteger(R.integer.override_front_cam_id);
         if (overrideCamId != -1){
             return overrideCamId;
         }
-        try {
-            CameraManager cameraManager = context.getSystemService(CameraManager.class);
-            String cameraId;
-            int cameraOrientation;
-            CameraCharacteristics characteristics;
-            for (int i = 0; i < cameraManager.getCameraIdList().length; i++) {
-                cameraId = cameraManager.getCameraIdList()[i];
-                characteristics = cameraManager.getCameraCharacteristics(cameraId);
-                cameraOrientation = characteristics.get(CameraCharacteristics.LENS_FACING);
-                if (cameraOrientation == CameraCharacteristics.LENS_FACING_FRONT) {
-                    return Integer.parseInt(cameraId);
-                }
-
-            }
-        } catch (CameraAccessException e) {
-            e.printStackTrace();
+        // Camera.open(int) requires legacy numeric IDs, not camera2 logical IDs.
+        Camera.CameraInfo info = new Camera.CameraInfo();
+        for (int id = 0; id < Camera.getNumberOfCameras(); id++) {
+            Camera.getCameraInfo(id, info);
+            if (info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT) return id;
         }
         return -1;
     }

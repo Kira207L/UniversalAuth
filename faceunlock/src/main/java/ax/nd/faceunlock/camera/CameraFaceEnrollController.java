@@ -9,7 +9,6 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.Message;
-import android.os.Process;
 import android.util.Log;
 import android.view.SurfaceHolder;
 import android.view.WindowManager;
@@ -63,7 +62,7 @@ public class CameraFaceEnrollController {
     private CameraState mCameraState = CameraState.CAMERA_IDLE;
     private Handler mFaceUnlockHandler;
     private ByteBuffer mFrame;
-    private boolean mHandling = false;
+    private volatile boolean mHandling = false;
     private final ByteBufferCallbackListener mByteBufferListener = (i, byteBuffer) -> {
         if (Util.DEBUG) {
             Log.d(TAG, "Camera frame arrival " + this.mHandling);
@@ -79,7 +78,8 @@ public class CameraFaceEnrollController {
     @SuppressWarnings("deprecation")
     private Camera.Size mPreviewSize;
     private boolean mPreviewStarted = false;
-    private boolean mStop = false;
+    private volatile boolean mStop = false;
+    private int imageRotation;
     private boolean mSurfaceCreated = false;
 
     private CameraFaceEnrollController(Context context) {
@@ -108,6 +108,8 @@ public class CameraFaceEnrollController {
                 }
             }
         }
+        mSurfaceCreated = false;
+        mPreviewStarted = false;
         mHolder = surfaceHolder;
         if (surfaceHolder != null) {
             surfaceHolder.setKeepScreenOn(true);
@@ -126,7 +128,7 @@ public class CameraFaceEnrollController {
                     mHandler.sendEmptyMessage(CAM_MSG_SURFACE_CREATED);
                 }
             });
-            if (mHolder.getSurface() != null) {
+            if (mHolder.getSurface() != null && mHolder.getSurface().isValid()) {
                 mSurfaceCreated = true;
             }
         }
@@ -219,12 +221,14 @@ public class CameraFaceEnrollController {
                         break;
                     case 2:
                         mCameraState = CameraState.CAMERA_PARAM_SET;
-                        mPreviewSize = CameraUtil.calBestPreviewSize(mCameraParam, 480, 640);
+                        mPreviewSize = CameraUtil.calBestPreviewSize(mCameraParam, 720, 960);
                         int width = mPreviewSize.width;
                         int height = mPreviewSize.height;
                         mCameraParam.setPreviewSize(width, height);
+                        mFaceUnlockHandler.sendEmptyMessage(MSG_FACE_UNLOCK_DETECT_AREA);
                         mCameraParam.setPreviewFormat(ImageFormat.NV21);
-                        mFrame = ByteBuffer.allocateDirect(getPreviewBufferSize(width, height));
+                        imageRotation = CameraUtil.imageRotation(mContext, mCamID);
+                        mFrame = ByteBuffer.allocate(getPreviewBufferSize(width, height));
                         CameraService.writeParameters(mCameraListener);
                         Log.d(TAG, "preview size " + mPreviewSize.height + " " + mPreviewSize.width);
                         break;
@@ -266,7 +270,6 @@ public class CameraFaceEnrollController {
     private void initWorkHandler() {
         if (mFaceUnlockThread == null) {
             mFaceUnlockThread = new HandlerThread("Camera Face unlock");
-            mFaceUnlockThread.setPriority(Process.THREAD_PRIORITY_BACKGROUND);
             mFaceUnlockThread.start();
         }
         mFaceUnlockHandler = new FaceHandler(mFaceUnlockThread.getLooper());
@@ -277,6 +280,10 @@ public class CameraFaceEnrollController {
     }
 
     @SuppressWarnings("deprecation")
+    public boolean isPortraitPreview() {
+        return getCameraAngle() % 180 != 0;
+    }
+
     private int getCameraAngle() {
         Camera.CameraInfo cameraInfo = new Camera.CameraInfo();
         Camera.getCameraInfo(mCamID, cameraInfo);
@@ -377,8 +384,8 @@ public class CameraFaceEnrollController {
                     synchronized (mCameraCallbacks) {
                         ByteBuffer byteBuffer = (ByteBuffer) message.obj;
                         int i2 = -1;
-                        for (CameraCallback mCameraCallback : mCameraCallbacks) {
-                            int handleSaveFeature = mCameraCallback.handleSaveFeature(byteBuffer.array(), mPreviewSize.width, mPreviewSize.height, 0);
+                        for (CameraCallback mCameraCallback : new java.util.ArrayList<>(mCameraCallbacks)) {
+                            int handleSaveFeature = mCameraCallback.handleSaveFeature(byteBuffer.array(), mPreviewSize.width, mPreviewSize.height, imageRotation);
                             if (handleSaveFeature != -1) {
                                 i2 = handleSaveFeature;
                             }
@@ -387,13 +394,13 @@ public class CameraFaceEnrollController {
                             mCameraCallback.handleSaveFeatureResult(i2);
                         }
                         if (mFrame != null) {
-                            CameraService.addCallbackBuffer(mFrame.array(), null);
                             mHandling = false;
+                            CameraService.addCallbackBuffer(mFrame.array(), null);
                         }
                     }
                 } else if (i == MSG_FACE_UNLOCK_DETECT_AREA) {
-                    for (CameraCallback mCameraCallback : mCameraCallbacks) {
-                        mCameraCallback.setDetectArea(mPreviewSize);
+                    synchronized (mCameraCallbacks) {
+                        for (CameraCallback callback : mCameraCallbacks) callback.setDetectArea(mPreviewSize);
                     }
                 }
             }

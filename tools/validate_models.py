@@ -5,17 +5,14 @@
 لا يحتاج أي مكتبة خارجية: يقرأ بنية flatbuffers الخاصة بـ TFLite مباشرة.
 
 الاستخدام:
-    python3 tools/validate_models.py faceunlock-backend/src/main/assets
+    python3 tools/validate_models.py faceunlock-backend/build/generated/astraModels
     python3 tools/validate_models.py --inspect some_model.tflite      # لطباعة الأشكال فقط
 
 العقد:
   face_recognition.tflite : مدخل [1,S,S,3] float32 (S بين 96 و160)، مخرج واحد [1,D] (D بين 64 و1024)
   minifasnet.tflite       : مدخل [1,S,S,3] أو [1,3,S,S] float32 (S بين 64 و160)، مخرج واحد [1,3] (0=تزييف،1=حقيقي،2=تزييف)
 
-رمز الخروج:
-  1 إذا كان نموذج التعرّف مفقوداً/غير متوافق (لا يعمل شيء بدونه).
-  1 لنموذج مكافحة التزييف فقط إذا طُلب ذلك (--strict-spoof أو REQUIRE_NEURAL_PAD_MODEL=1)،
-    وإلا يُطبع تحذير بارز ويستمر البناء (يعمل التطبيق بوضع آمن: لا فتح ما لم يسمح المستخدم صراحةً).
+يفشل التحقق إن كان أحد النموذجين مفقودًا أو غير متوافق.
 """
 import argparse
 import os
@@ -146,13 +143,13 @@ def _annot(kind, title, msg):
     print('::%s title=%s::%s' % (kind, title, msg))
 
 
-def validate_dir(assets, strict_spoof):
+def validate_dir(assets):
     failed = False
     plan = (
-        ('face_recognition.tflite', check_recognizer, True),
-        ('minifasnet.tflite', check_spoof, strict_spoof),
+        ('face_recognition.tflite', check_recognizer),
+        ('minifasnet.tflite', check_spoof),
     )
-    for name, checker, fatal in plan:
+    for name, checker in plan:
         path = os.path.join(assets, name)
         if not os.path.isfile(path) or os.path.getsize(path) == 0:
             msg = '%s غير موجود: لم ينجح تنزيله من أي رابط' % name
@@ -167,13 +164,8 @@ def validate_dir(assets, strict_spoof):
         if reason is None:
             print('OK  %s' % name)
             continue
-        if fatal:
-            _annot('error', 'نموذج غير صالح', reason)
-            failed = True
-        else:
-            _annot('warning', 'نموذج مكافحة التزييف غير متوافق',
-                   reason + ' — سيرفض التطبيق الفتح (فشل مغلق) حتى يضع نموذج MiniFASNet 80x80 ثلاثي الفئات صالحاً، '
-                            'أو يوافق المستخدم صراحةً من الإعدادات على الوضع الهندسي فقط (أقل أمانًا).')
+        _annot('error', 'نموذج غير صالح', reason)
+        failed = True
     return 0 if not failed else 1
 
 
@@ -181,7 +173,6 @@ def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument('assets', nargs='?', help='مجلد assets الذي يحوي النماذج')
     ap.add_argument('--inspect', help='يطبع أشكال نموذج واحد فقط')
-    ap.add_argument('--strict-spoof', action='store_true', help='افشل البناء إن كان نموذج مكافحة التزييف غير صالح')
     args = ap.parse_args(argv)
 
     if args.inspect:
@@ -191,8 +182,7 @@ def main(argv):
         return 0
     if not args.assets:
         ap.error('مطلوب مجلد assets أو --inspect')
-    strict = args.strict_spoof or os.environ.get('REQUIRE_NEURAL_PAD_MODEL', '') in ('1', 'true', 'TRUE', 'yes')
-    return validate_dir(args.assets, strict)
+    return validate_dir(args.assets)
 
 
 if __name__ == '__main__':

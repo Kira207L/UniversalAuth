@@ -1,13 +1,15 @@
 package ax.nd.universalauth.xposed.common
 
 object XposedConstants {
+    const val EXTRA_ISSUED = "ax.nd.universalauth.issued"
+    const val EXTRA_USER = "ax.nd.universalauth.user"
     const val ACTION_UNLOCK_DEVICE = "ax.nd.universalauth.unlock-device"
     const val EXTRA_UNLOCK_MODE = "ax.nd.universalauth.unlock-device.unlock-mode"
     const val EXTRA_BYPASS_KEYGUARD = "ax.nd.universalauth.unlock-device.bypass-keyguard"
     const val ACTION_EARLY_UNLOCK = "ax.nd.universalauth.early-unlock"
     const val EXTRA_EARLY_UNLOCK_MODE = "ax.nd.universalauth.early-unlock.mode"
 
-    const val PERMISSION_UNLOCK_DEVICE = "ax.nd.universalauth.permission.UNLOCK_DEVICE"
+    const val PERMISSION_UNLOCK_DEVICE = "ax.nd.universalauth.permission.SIGNED_UNLOCK"
 
     /**
      * From com.android.systemui.statusbar.phone.BiometricUnlockController

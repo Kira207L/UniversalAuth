@@ -8,7 +8,6 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.Message;
-import android.os.Process;
 import android.util.Log;
 
 import ax.nd.faceunlock.R;
@@ -49,7 +48,7 @@ public class CameraFaceAuthController {
     };
     private final int mCamID;
     protected ErrorCallbackListener mErrorCallbackListener = (i, unused) -> mHandler.sendEmptyMessage(CAM_MSG_ERROR);
-    private ServiceCallback mCallback;
+    private volatile ServiceCallback mCallback;
     @SuppressWarnings("deprecation")
     private Camera.Parameters mCameraParam;
     private final ReadParametersListener mReadParamListener = new ReadParametersListener() {
@@ -61,7 +60,7 @@ public class CameraFaceAuthController {
     };
     private CameraState mCameraState = CameraState.CAMERA_IDLE;
     private boolean mCompareSuccess = false;
-    private boolean mComparing = false;
+    private volatile boolean mComparing = false;
     private Handler mFaceUnlockHandler;
     private final ByteBufferCallbackListener mByteBufferListener = (i, byteBuffer) -> {
         if (!this.mComparing) {
@@ -77,7 +76,8 @@ public class CameraFaceAuthController {
     private ByteBuffer mFrame;
     @SuppressWarnings("deprecation")
     private Camera.Size mPreviewSize;
-    private boolean mStop = false;
+    private volatile boolean mStop = false;
+    private int imageRotation;
     private SurfaceTexture mTexture = null;
     private int mCamOpenDelay;
 
@@ -150,7 +150,6 @@ public class CameraFaceAuthController {
     private void initWorkHandler() {
         if (mFaceUnlockThread == null) {
             mFaceUnlockThread = new HandlerThread("Camera Face unlock");
-            mFaceUnlockThread.setPriority(Process.THREAD_PRIORITY_BACKGROUND);
             mFaceUnlockThread.start();
         }
         mFaceUnlockHandler = new FaceHandler(mFaceUnlockThread.getLooper());
@@ -170,7 +169,8 @@ public class CameraFaceAuthController {
                 int height = mPreviewSize.height;
                 mCameraParam.setPreviewSize(width, height);
                 mCameraParam.setPreviewFormat(ImageFormat.NV21);
-                mFrame = ByteBuffer.allocateDirect(getPreviewBufferSize(width, height));
+                imageRotation = CameraUtil.imageRotation(mContext, mCamID);
+                mFrame = ByteBuffer.allocate(getPreviewBufferSize(width, height));
                 CameraService.writeParameters(mCameraListener);
                 Log.d(TAG, "preview size " + mPreviewSize.height + " " + mPreviewSize.width);
                 mFaceUnlockHandler.sendEmptyMessage(MSG_FACE_UNLOCK_DETECT_AREA);
@@ -202,7 +202,7 @@ public class CameraFaceAuthController {
     }
 
     public interface ServiceCallback {
-        int handlePreviewData(byte[] bArr, int i, int i2);
+        int handlePreviewData(byte[] bArr, int i, int i2, int rotation);
 
         void onCameraError();
 
@@ -271,10 +271,9 @@ public class CameraFaceAuthController {
             }
             if (message.what == MSG_FACE_UNLOCK_COMPARE) {
                 ByteBuffer byteBuffer = (ByteBuffer) message.obj;
-                int i = 0;
-                if (mCallback != null) {
-                    i = mCallback.handlePreviewData(byteBuffer.array(), mPreviewSize.width, mPreviewSize.height);
-                }
+                ServiceCallback callback = mCallback;
+                if (mStop || callback == null || mPreviewSize == null) return;
+                int i = callback.handlePreviewData(byteBuffer.array(), mPreviewSize.width, mPreviewSize.height, imageRotation);
                 if (i == 0) {
                     mCompareSuccess = true;
                     return;
@@ -282,9 +281,10 @@ public class CameraFaceAuthController {
                 if (i != MG_UNLOCK_FACE_NOT_FOUND) {
                     mHandler.removeMessages(MSG_TIME_OUT_NO_FACE);
                 }
-                if (mFrame != null) {
-                    CameraService.addCallbackBuffer(mFrame.array(), null);
+                ByteBuffer next = mFrame;
+                if (!mStop && next != null) {
                     mComparing = false;
+                    CameraService.addCallbackBuffer(next.array(), null);
                 }
             } else if (message.what == MSG_FACE_UNLOCK_DETECT_AREA && mCallback != null) {
                 mCallback.setDetectArea(mPreviewSize);

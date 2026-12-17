@@ -1,11 +1,11 @@
 package ax.nd.universalauth.xposed
 
 import android.app.ActivityManager
-import ax.nd.xposedutil.asAccessible
+
 
 object Util {
     private val activityManagerGetCurrentUser =
-        ActivityManager::class.java.getDeclaredMethod("getCurrentUser").asAccessible()
+        ActivityManager::class.java.getDeclaredMethod("getCurrentUser").apply { isAccessible = true }
 
     fun getCurrentUser(): Int {
         return activityManagerGetCurrentUser.invoke(null) as Int

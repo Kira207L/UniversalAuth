@@ -7,7 +7,6 @@ import android.os.Looper
 import android.os.Message
 import android.util.Log
 import ax.nd.faceunlock.FaceApplication
-import ax.nd.faceunlock.LibManager
 import ax.nd.faceunlock.util.Util
 import ax.nd.faceunlock.vendor.FacePPImpl
 
@@ -36,7 +35,8 @@ class FacePPPreloader(private val context: Context) {
 
     @Synchronized
     fun release(instance: PreloadedInstance) {
-        // Ok, old instance is dead now, it's safe to make a new one if we haven't already
+        instance.stopCallback = null
+        instance.handler.looper.quitSafely()
         if(queuedInstance == null && shouldPreload()) {
             queuedInstance = preloadNextInstance(context)
         }
@@ -44,7 +44,6 @@ class FacePPPreloader(private val context: Context) {
 
     private fun shouldPreload(): Boolean {
         return FaceApplication.getApp().prefs.preloadFace.get()
-                && LibManager.libsLoaded.get()
                 && Util.isFaceUnlockEnrolled(context)
     }
 

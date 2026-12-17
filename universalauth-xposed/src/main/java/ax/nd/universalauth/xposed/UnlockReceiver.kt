@@ -14,12 +14,12 @@ object UnlockReceiver {
     private val TAG = UnlockReceiver::class.simpleName
     private val ATTACH_KEY = "${UnlockReceiver::class.qualifiedName}.attach-key"
 
-    fun setup(context: Context, attachTo: Any, exec: (intent: Intent) -> Unit): BroadcastReceiver {
+    fun setup(context: Context, attachTo: Any, exec: (intent: Intent) -> Boolean): BroadcastReceiver {
         val unlockReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
-                Log.d(TAG, "Unlocking device...")
+                if (intent.action != ACTION_UNLOCK_DEVICE || !isOrderedBroadcast) return
                 try {
-                    exec(intent)
+                    if (exec(intent)) resultCode = android.app.Activity.RESULT_OK
                 } catch (throwable: Throwable) {
                     Log.e(TAG, "Failed to unlock device!", throwable)
                 }
@@ -27,9 +27,12 @@ object UnlockReceiver {
         }
 
         // Register broadcastReceiver for IPC
-        // TODO Handle multiple users
         val intentFilter = IntentFilter(ACTION_UNLOCK_DEVICE)
-        context.registerReceiver(unlockReceiver, intentFilter, PERMISSION_UNLOCK_DEVICE, null, RECEIVER_EXPORTED)
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            context.registerReceiver(unlockReceiver, intentFilter, PERMISSION_UNLOCK_DEVICE, null, RECEIVER_EXPORTED)
+        } else {
+            context.registerReceiver(unlockReceiver, intentFilter, PERMISSION_UNLOCK_DEVICE, null)
+        }
 
         XposedHelpers.setAdditionalInstanceField(attachTo, ATTACH_KEY, unlockReceiver)
 

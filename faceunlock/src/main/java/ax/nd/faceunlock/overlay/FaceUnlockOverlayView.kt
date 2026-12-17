@@ -89,7 +89,6 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     private var clock = 0f
     private val events = ArrayList<Event>()
     private var sweepPhase = 0f
-    private var dotsPhase = 0f
     private var blinkT = -1f
     private var blinkCountdown = 1.2f
 
@@ -108,11 +107,6 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     private val pillFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.BLACK
         style = Paint.Style.FILL
-    }
-    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        style = Paint.Style.STROKE
-        strokeWidth = 0.6f * density
     }
     private val glyphStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
@@ -148,10 +142,6 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
         shader = sweepShader
-    }
-    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        style = Paint.Style.FILL
     }
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
@@ -211,7 +201,15 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
         ensureRunning()
     }
 
-    fun setEngaged(engaged: Boolean) {
+    private val shake = Spring(.115f, .11f, 0f)
+    private val stretch = Spring(.27f, .49f, 0f)
+    private var blinkPrompt = false
+    fun setEngaged(engaged: Boolean, confidence: Float) {
+        if (engaged && confidence == .7f && !blinkPrompt) {
+            blinkT = 0f
+            stretch.kick(3f)
+        }
+        if (!engaged || confidence >= .7f) blinkPrompt = engaged && confidence == .7f
         engage.setTarget(if (engaged) 1f else 0f)
         ensureRunning()
     }
@@ -225,6 +223,10 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     fun playReject() {
         if (!capsuleEnabled || phase != Phase.SCANNING || retracting) return
         phase = Phase.REJECT
+        schedule(.18f) {
+            shake.kick(65f)
+            stretch.kick(-7f)
+        }
         lockMorph.setTarget(1f)
         lift.setTarget(0.28f)
         glide.setTarget(1f)
@@ -240,6 +242,9 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     /** نجاح: يتحول الوجه إلى قفل يُفتح بنبضة، ثم تعود الكبسولة إلى الكاميرا وتُستدعى onFinished. */
     fun playSuccess(onFinished: () -> Unit) {
         if (phase == Phase.SUCCESS || phase == Phase.RETRACT) return
+        events.clear()
+        glide.setTarget(0f)
+        lift.setTarget(0f)
         phase = Phase.SUCCESS
         engage.setTarget(0f)
         if (!capsuleEnabled) {
@@ -250,11 +255,12 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
         }
         lockMorph.setTarget(1f)
         schedule(0.11f) {
+            stretch.kick(8f)
             swing.setTarget(1f)
             pulse.setTarget(1f)
         }
         schedule(0.12f) { fill.setTarget(0f) }
-        schedule(0.40f) { retract(onFinished) }
+        schedule(0.56f) { retract(onFinished) }
         ensureRunning()
     }
 
@@ -318,9 +324,10 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
         pulse.step(dt)
         fill.step(dt)
         glide.step(dt)
+        shake.step(dt)
+        stretch.step(dt)
 
         sweepPhase = (sweepPhase + dt / 1.25f) % 1f
-        dotsPhase = (dotsPhase + dt / 1.1f) % 1f
 
         // رمشة عفوية كل ~2.5 ثانية تُبقي الوجه "حيّاً"
         if (blinkT < 0f) {
@@ -330,7 +337,7 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
             blinkT += dt
             if (blinkT > 0.16f) {
                 blinkT = -1f
-                blinkCountdown = 2.2f + ((clock * 7.31f) % 1.6f)
+                blinkCountdown = if (blinkPrompt) .78f else 1.8f + ((clock * 7.31f) % 1.6f)
             }
         }
     }
@@ -397,13 +404,10 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
             anchor = null
             return
         }
-        val manual = CapsuleGeometry.parseEdge(edgeMode, -1)
-        val fromCut = CapsuleGeometry.fromCutouts(cutoutRects, w, h)
-        anchor = when {
-            manual >= 0 -> if (fromCut != null && fromCut.edge == manual) fromCut else CapsuleGeometry.centered(manual, w, h)
-            fromCut != null -> fromCut
-            else -> CapsuleGeometry.centered(CapsuleGeometry.legacyEdgeForRotation(surfaceRotation), w, h)
-        }
+        surfaceRotation = display?.rotation ?: surfaceRotation
+        val natural = CapsuleGeometry.parseEdge(edgeMode, CapsuleGeometry.EDGE_TOP)
+        anchor = CapsuleGeometry.fromCutouts(cutoutRects, w, h)
+            ?: CapsuleGeometry.centered(CapsuleGeometry.rotatedEdge(natural, surfaceRotation), w, h)
     }
 
     // ───────────────────────── الرسم ─────────────────────────
@@ -423,11 +427,20 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     }
 
     private fun drawCapsule(canvas: Canvas) {
+        if (display?.rotation != surfaceRotation) {
+            val insets = rootWindowInsets
+            if (insets != null) updateCutouts(insets) else recomputeAnchor()
+        }
         val a = anchor ?: return
         val p = appearValue()
         if (p <= 0.002f) return
 
+        val breath = sin(clock * 3.9f) * .012f + sin(clock * 6.3f) * .006f
+        val deformation = (breath + stretch.get() * .38f - glide.get() * .05f) * p
         CapsuleGeometry.layout(geo, p, a.holeLen, a.holeDepth, density)
+        geo.depth += deformation * 28f * density
+        geo.glyphV += deformation * 19f * density
+        geo.halfW *= 1f - deformation * .3f + .025f * shake.get()
 
         canvas.save()
         val theta: Float
@@ -453,18 +466,11 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
             }
         }
 
-        // انزلاق الرفض اللطيف نحو الحافة (3dp)
-        canvas.translate(0f, -glide.get() * 3f * density)
-
-        // الحبّة
         pillSink.reset()
         CapsuleGeometry.pill(pillSink, geo, CapsuleGeometry.BEZEL_OVERLAP_PX)
         val pa = geo.pillAlpha.coerceIn(0f, 1f)
         pillFill.alpha = (255f * pa).toInt()
         canvas.drawPath(pillSink.path, pillFill)
-        rimPaint.alpha = (42f * pa).toInt()
-        canvas.drawPath(pillSink.path, rimPaint)
-
         val contentAlpha = geo.contentAlpha.coerceIn(0f, 1f)
         if (contentAlpha > 0.01f) {
             val morph = lockMorph.get().coerceIn(0f, 1f)
@@ -473,21 +479,13 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
             canvas.save()
             canvas.translate(geo.glyphU, geo.glyphV)
             canvas.rotate(-theta)
-            canvas.scale(geo.glyphR, geo.glyphR)
+            canvas.translate(shake.get() * 4f * density, 0f)
+            canvas.rotate(shake.get() * 10f + (1f - morph) * sin(clock * 2.6f) * 3f)
+            val radius = geo.glyphR * (1f + stretch.get() * .35f + morph * .17f)
+            canvas.scale(radius, radius)
             drawFaceGlyph(canvas, contentAlpha * (1f - morph), morph)
             drawLockGlyph(canvas, contentAlpha * morph, morph)
             canvas.restore()
-
-            // مؤشر المسح الأيمن: ثلاث نقاط تنبض ثم تتلاشى عند الرفض/النجاح
-            val dotsAlpha = contentAlpha * (1f - morph * 0.9f)
-            if (dotsAlpha > 0.01f) {
-                val r = 1.7f * density
-                for (i in -1..1) {
-                    val ph = 0.5f + 0.5f * sin((dotsPhase * 2f * PI - i * 1.1f)).toFloat()
-                    dotPaint.alpha = (255f * dotsAlpha * (0.30f + 0.55f * ph)).toInt().coerceIn(0, 255)
-                    canvas.drawCircle(geo.dotsU + i * 6.2f * density, geo.glyphV, r, dotPaint)
-                }
-            }
 
             // نبضة النجاح: حلقة تتسع وتخبو حول الرمز
             val pv = pulse.get()
@@ -505,7 +503,7 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
         val blink = if (blinkT < 0f) 0f else sin(PI * blinkT / 0.16f).toFloat()
 
         bracketsSink.reset()
-        GlyphPaths.brackets(bracketsSink, inset)
+        GlyphPaths.morphFrame(bracketsSink, inset, morph)
         eyesSink.reset()
         GlyphPaths.eyes(eyesSink, blink)
         noseSink.reset()
@@ -514,12 +512,16 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
         GlyphPaths.mouth(mouthSink)
 
         canvas.save()
-        val sc = 1f - 0.2f * morph
+        val sc = 1f - 0.06f * morph
         canvas.scale(sc, sc)
 
         glyphStroke.alpha = (255f * alpha * 0.66f).toInt().coerceIn(0, 255)
         canvas.drawPath(bracketsSink.path, glyphStroke)
+        val gaze = sin(clock * 3.1f + sin(clock * 2f)) * .11f * (1f - engage.get())
+        canvas.save()
+        canvas.translate(gaze, -.04f * engage.get())
         canvas.drawPath(eyesSink.path, glyphStroke)
+        canvas.restore()
         canvas.drawPath(noseSink.path, glyphStroke)
         canvas.drawPath(mouthSink.path, glyphStroke)
 
@@ -529,7 +531,10 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
         sweepShader.setLocalMatrix(sweepMatrix)
         highlightPaint.alpha = (255f * alpha).toInt().coerceIn(0, 255)
         canvas.drawPath(bracketsSink.path, highlightPaint)
+        canvas.save()
+        canvas.translate(gaze, -.04f * engage.get())
         canvas.drawPath(eyesSink.path, highlightPaint)
+        canvas.restore()
         canvas.drawPath(noseSink.path, highlightPaint)
         canvas.drawPath(mouthSink.path, highlightPaint)
         canvas.restore()
@@ -539,7 +544,7 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
         if (alpha <= 0.01f) return
         val openAmt = swing.get()
         shackleSink.reset()
-        GlyphPaths.lockShackle(shackleSink, lift.get() + 0.05f * openAmt, 30f * openAmt)
+        GlyphPaths.lockShackle(shackleSink, lift.get() + 0.05f * openAmt, 44f * openAmt)
         bodySink.reset()
         GlyphPaths.lockBody(bodySink)
         keyDotSink.reset()

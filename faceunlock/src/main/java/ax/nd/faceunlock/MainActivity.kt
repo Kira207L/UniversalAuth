@@ -21,8 +21,6 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.result.ActivityResultLauncher
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -42,7 +40,6 @@ import java.util.Locale
 class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
 
     private var removeFaceController: RemoveFaceController? = null
-    private var requestUnlockPermsLauncher: ActivityResultLauncher<String>? = null
     private lateinit var smartPrefs: SharedPreferences
     private lateinit var sysPrefs: Prefs
     private lateinit var themedCtx: Context
@@ -85,7 +82,6 @@ class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
         themedCtx = ContextThemeWrapper(this, baseTheme)
         smartPrefs = getSharedPreferences(SmartFaceEngine.PREFS_NAME, Context.MODE_PRIVATE)
         sysPrefs = FaceApplication.getApp().prefs
-        requestUnlockPermsLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
         initApplePalette()
         window.statusBarColor = pageBgColor
@@ -151,7 +147,7 @@ class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
             setPadding(0, dp(12), 0, dp(4))
         })
         headerBox.addView(TextView(themedCtx).apply {
-            text = "فتح القفل السريع والحماية ثلاثية الأبعاد"
+            text = "تحقق محلي بالوجه ورمشة العين"
             textSize = 14f
             setTextColor(textSecondary)
             gravity = Gravity.CENTER
@@ -228,7 +224,7 @@ class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
             setTextColor(appleBlue)
             setPadding(dp(16), dp(14), dp(16), dp(14))
             setOnClickListener {
-                startActivity(Intent(this@MainActivity, SetupFaceIntroActivity::class.java))
+                confirmChange()
             }
         }
         faceActionsGroup.addView(enrollRowText)
@@ -262,13 +258,17 @@ class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
         securityGroup.addView(createValueRow("مستوى الأمان", securityValueText) { showSecurityPicker() })
         securityGroup.addView(createHairlineDivider())
 
-        securityGroup.addView(buildToggleRowView(
-            "اشتراط نموذج الذكاء الاصطناعي لمكافحة التزييف",
-            "عند الإيقاف يُسمح بالفتح بالتحقق الهندسي فقط (أقل أمانًا)",
-            smartPrefs.getBoolean(SmartFaceEngine.KEY_REQUIRE_NEURAL_PAD, true)
-        ) { checked ->
-            smartPrefs.edit().putBoolean(SmartFaceEngine.KEY_REQUIRE_NEURAL_PAD, checked).apply()
-            updateModelStatusRow()
+        val limit = TextView(themedCtx)
+        fun currentLimit() = smartPrefs.getInt(SmartFaceEngine.KEY_MAX_FAILURES, 3).coerceIn(1, 5)
+        limit.text = currentLimit().toString()
+        securityGroup.addView(createValueRow("المحاولات قبل إيقاف المسح", limit) {
+            AlertDialog.Builder(themedCtx)
+                .setTitle("المحاولات الفاشلة المسموح بها")
+                .setSingleChoiceItems(Array(5) { (it + 1).toString() }, currentLimit() - 1) { dialog, index ->
+                    smartPrefs.edit().putInt(SmartFaceEngine.KEY_MAX_FAILURES, index + 1).apply()
+                    limit.text = currentLimit().toString()
+                    dialog.dismiss()
+                }.setNegativeButton("إلغاء", null).show()
         })
         securityGroup.addView(createHairlineDivider())
 
@@ -279,25 +279,25 @@ class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
         root.addView(createSectionLabel("الانتباه والتفاعل الحي"))
         val smartGroup = createInsetGroup()
 
-        smartGroup.addView(createSmartToggleRow(
-            title = "طلب الانتباه عند الفتح",
-            subtitle = "التحقق من فتح العينين والنظر إلى الشاشة",
-            key = SmartFaceEngine.KEY_REQUIRE_EYES,
-            defaultVal = true
-        ))
+        smartGroup.addView(TextView(themedCtx).apply {
+            text = "انظر إلى الكاميرا وارمش مرة واحدة. التحقق من الحيوية إلزامي. بعد بلوغ حد المحاولات، افتح الجهاز بالطريقة المعتادة لاستئناف المسح."
+            textSize = 14f
+            setTextColor(textSecondary)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        })
         smartGroup.addView(createHairlineDivider())
 
         smartGroup.addView(createSmartToggleRow(
             title = "التعلّم التكيفي المستمر",
-            subtitle = "تحديث البصمة تلقائياً مع تغيّر الإضاءة والنظارات",
+            subtitle = "إضافة عينات بعد تحقق قوي مع إبقاء مرجع التسجيل إلزاميًا",
             key = SmartFaceEngine.KEY_ADAPTIVE,
-            defaultVal = true
+            defaultVal = false
         ))
         smartGroup.addView(createHairlineDivider())
 
         smartGroup.addView(createSmartToggleRow(
-            title = "كبسولة Face ID ثلاثية الأبعاد",
-            subtitle = "كبسولة ملتصقة بالكاميرا برمز وجه تتحول إلى قفل عند الفتح أو الرفض",
+            title = "مؤشر الكاميرا",
+            subtitle = "نتوء أسود بجوار العدسة يتفاعل مع الرمش ونتيجة المسح",
             key = SmartFaceEngine.KEY_CAPSULE_ANIM,
             defaultVal = true
         ))
@@ -324,7 +324,7 @@ class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
         smartGroup.addView(createHairlineDivider())
 
         edgeValueText = TextView(themedCtx)
-        smartGroup.addView(createValueRow("موضع الكاميرا الأمامية", edgeValueText) { showEdgePicker() })
+        smartGroup.addView(createValueRow("موضع الكاميرا عند غياب بيانات الشاشة", edgeValueText) { showEdgePicker() })
         smartGroup.addView(createHairlineDivider())
 
         val chimeRow = LinearLayout(themedCtx).apply {
@@ -409,7 +409,7 @@ class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
         root.addView(lockBehaviorGroup)
 
         root.addView(createSectionFootnote(
-            "طبقات الحماية: تحليل نسيج الجلد، عمق الوجه ثلاثي الأبعاد، نموذج ذكاء اصطناعي لكشف الصور والشاشات، ثم تأكيد على عدة إطارات حيّة متتالية. " +
+            "طبقات الحماية: تحليل نسيج الجلد، هندسة الوجه ورمشة العين، نموذج ذكاء اصطناعي لكشف الصور والشاشات، ثم تأكيد على عدة إطارات حيّة متتالية. " +
                     "لا يوجد نظام يعتمد كاميرا أمامية عادية وحدها يستحيل خداعه تماماً، ومستوى «أقصى» يرفع الصعوبة أكثر ويُبطئ الفتح قليلاً."
         ))
 
@@ -594,11 +594,8 @@ class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
 
     fun checkAndAskForPermissions() {
         if (ContextCompat.checkSelfPermission(this, XposedConstants.PERMISSION_UNLOCK_DEVICE) != PackageManager.PERMISSION_GRANTED) {
-            requestUnlockPermsLauncher?.launch(XposedConstants.PERMISSION_UNLOCK_DEVICE)
+            Toast.makeText(this, "ثبّت وحدة UniversalAuth المطابقة والموقعة بالمفتاح نفسه", Toast.LENGTH_LONG).show()
         }
-    }
-
-    fun browseForFiles() {
     }
 
     override fun onResume() {
@@ -648,7 +645,7 @@ class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
                 AlertDialog.Builder(themedCtx)
                     .setTitle("إعادة تعيين بيانات الوجه")
                     .setMessage("هل تريد حذف بصمة الوجه المسجلة؟")
-                    .setPositiveButton("حذف") { _, _ -> removeFace(faceId) }
+                    .setPositiveButton("حذف") { _, _ -> confirmChange(faceId) }
                     .setNegativeButton("إلغاء", null)
                     .show()
             }
@@ -773,7 +770,7 @@ class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
         }
         val current = values.indexOf(smartPrefs.getString(SmartFaceEngine.KEY_CAMERA_EDGE, "auto")).coerceAtLeast(0)
         AlertDialog.Builder(themedCtx)
-            .setTitle("موضع الكاميرا الأمامية")
+            .setTitle("موضع الكاميرا عند غياب بيانات الشاشة")
             .setSingleChoiceItems(labels, current) { dialog, which ->
                 smartPrefs.edit().putString(SmartFaceEngine.KEY_CAMERA_EDGE, values[which]).apply()
                 edgeValueText.text = edgeLabel(values[which])
@@ -808,7 +805,6 @@ class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
     private fun updateModelStatusRow() {
         val rec = SmartFaceEngine.recognizerState
         val spf = SmartFaceEngine.spoofState
-        val requirePad = smartPrefs.getBoolean(SmartFaceEngine.KEY_REQUIRE_NEURAL_PAD, true)
         val text: String
         val color: Int
         when {
@@ -824,12 +820,8 @@ class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
                 text = "نماذج التعرّف ومكافحة التزييف سليمة"
                 color = appleGreen
             }
-            requirePad -> {
-                text = "نموذج مكافحة التزييف غير متوافق: الفتح معطّل حفاظاً على الأمان (اضغط للتفاصيل)"
-                color = appleRed
-            }
             else -> {
-                text = "يعمل بحماية هندسية فقط بلا نموذج مكافحة التزييف (أقل أمانًا)"
+                text = "مكافحة التزييف غير متاحة • الفتح معطّل لحمايتك"
                 color = appleRed
             }
         }
@@ -839,11 +831,6 @@ class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
 
     private fun showModelDetails() {
         val reason = SmartFaceEngine.modelReason.ifEmpty { "لا توجد مشكلات في النماذج." }
-        val recOk = SmartFaceEngine.recognizerState == SmartFaceEngine.STATE_OK
-        val spoofBad = SmartFaceEngine.spoofState == SmartFaceEngine.STATE_MISSING ||
-                SmartFaceEngine.spoofState == SmartFaceEngine.STATE_INVALID
-        val requirePad = smartPrefs.getBoolean(SmartFaceEngine.KEY_REQUIRE_NEURAL_PAD, true)
-
         val builder = AlertDialog.Builder(themedCtx)
             .setTitle("حالة النماذج")
             .setMessage(
@@ -853,20 +840,6 @@ class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
             )
             .setPositiveButton("حسناً", null)
 
-        if (recOk && spoofBad) {
-            if (requirePad) {
-                builder.setNeutralButton("السماح بالتحقق الهندسي فقط (أقل أمانًا)") { _, _ ->
-                    smartPrefs.edit().putBoolean(SmartFaceEngine.KEY_REQUIRE_NEURAL_PAD, false).apply()
-                    Toast.makeText(this, "تم السماح بالوضع الهندسي. ضع نموذجاً صالحاً لاستعادة الحماية الكاملة.", Toast.LENGTH_LONG).show()
-                    recreate()
-                }
-            } else {
-                builder.setNeutralButton("اشتراط النموذج (أكثر أماناً)") { _, _ ->
-                    smartPrefs.edit().putBoolean(SmartFaceEngine.KEY_REQUIRE_NEURAL_PAD, true).apply()
-                    recreate()
-                }
-            }
-        }
         builder.show()
     }
 
@@ -889,6 +862,34 @@ class MainActivity : AppCompatActivity(), RemoveFaceControllerCallbacks {
             val possibleServiceName = it.substring(slashIndex + 1)
             possibleServiceName == serviceName || (it.substring(0, slashIndex) + possibleServiceName) == serviceName
         } == true
+    }
+
+    private var pendingRemoval: Int? = null
+    private var pendingChange = false
+    private val confirmDevice = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (!pendingChange) return@registerForActivityResult
+        pendingChange = false
+        val id = pendingRemoval
+        pendingRemoval = null
+        if (result.resultCode == RESULT_OK) {
+            if (id == null) startActivity(Intent(this, SetupFaceIntroActivity::class.java))
+            else removeFace(id)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun confirmChange(removeId: Int? = null) {
+        val prompt = getSystemService(android.app.KeyguardManager::class.java)
+            .createConfirmDeviceCredentialIntent("تأكيد الهوية", "أكّد قفل الجهاز لتغيير بيانات الوجه")
+        if (prompt == null) {
+            Toast.makeText(this, "اضبط قفل شاشة آمن أولاً", Toast.LENGTH_LONG).show()
+            return
+        }
+        pendingChange = true
+        pendingRemoval = removeId
+        confirmDevice.launch(prompt)
     }
 
     private fun removeFace(faceId: Int) {

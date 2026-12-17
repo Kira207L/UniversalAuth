@@ -1,7 +1,6 @@
 package ax.nd.faceunlock;
 
 import android.Manifest;
-import android.animation.ValueAnimator;
 import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.content.Context;
@@ -10,11 +9,8 @@ import android.content.ServiceConnection;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Path;
-import android.graphics.Rect;
-import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.Camera;
@@ -27,12 +23,8 @@ import android.os.Looper;
 import android.os.RemoteException;
 import android.util.Log;
 import android.view.Gravity;
-import android.view.Surface;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.ViewOutlineProvider;
-import android.view.WindowInsets;
-import android.view.animation.LinearInterpolator;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -40,18 +32,14 @@ import android.widget.TextView;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
-import java.util.List;
 
 import ax.nd.faceunlock.backend.SmartFaceEngine;
 import ax.nd.faceunlock.camera.CameraFaceEnrollController;
-import ax.nd.faceunlock.overlay.CapsuleGeometry;
 import ax.nd.faceunlock.overlay.EnrollRingView;
 import ax.nd.faceunlock.service.FaceAuthService;
 import ax.nd.faceunlock.stub.ContextShim;
 import ax.nd.faceunlock.stub.biometrics.BiometricFaceConstants;
 import ax.nd.faceunlock.stub.face.FaceManager;
-import ax.nd.faceunlock.util.CircleSurfaceView;
-import ax.nd.faceunlock.util.Settings;
 import ax.nd.faceunlock.util.SharedUtil;
 import ax.nd.faceunlock.util.Util;
 
@@ -71,13 +59,12 @@ public class FaceEnrollActivity extends FaceBaseActivity {
     private EnrollRingView mRingView;
     private int mPrimaryTextColor = Color.BLACK;
     private static final int ERROR_RED = Color.parseColor("#FF3B30");
-    private CameraEdgeArrowGuideView mCameraArrowGuide;
     private FrameLayout mRootFrame;
     private boolean mHasCameraPermission = false;
     private CameraFaceEnrollController mCameraEnrollService;
     private FaceManager mFaceManager;
     private boolean mIsActivityPaused = false;
-    private CircleSurfaceView mSurface;
+    private android.view.SurfaceView mSurface;
     private boolean mIsDarkTheme = false;
 
     private final CameraFaceEnrollController.CameraCallback mCameraCallback = new CameraFaceEnrollController.CameraCallback() {
@@ -89,6 +76,17 @@ public class FaceEnrollActivity extends FaceBaseActivity {
         @SuppressWarnings("deprecation")
         @Override
         public void setDetectArea(Camera.Size size) {
+            if (size == null) return;
+            runOnUiThread(() -> {
+                if (mSurface == null || mIsActivityPaused) return;
+                ViewGroup.LayoutParams lp = mSurface.getLayoutParams();
+                int side = Math.min(lp.width, lp.height);
+                boolean portrait = mCameraEnrollService != null && mCameraEnrollService.isPortraitPreview();
+                int longSide = Math.round(side * (float) size.width / size.height);
+                lp.width = portrait ? side : longSide;
+                lp.height = portrait ? longSide : side;
+                mSurface.setLayoutParams(lp);
+            });
         }
 
         @Override
@@ -99,10 +97,6 @@ public class FaceEnrollActivity extends FaceBaseActivity {
         @Override
         public void onTimeout() {
             if (!isFinishing() && !isDestroyed()) {
-                if (Settings.isFaceUnlockAvailable(FaceEnrollActivity.this)) {
-                    startFinishActivity();
-                    return;
-                }
                 if (!mIsActivityPaused) {
                     Intent intent = new Intent();
                     intent.setClass(FaceEnrollActivity.this, FaceTryAgain.class);
@@ -179,7 +173,8 @@ public class FaceEnrollActivity extends FaceBaseActivity {
         mSharedUtil = new SharedUtil(this);
         SmartFaceEngine.currentEnrollPercent = 0f;
         SmartFaceEngine.currentEnrollStage = 0;
-        SmartFaceEngine.currentEnrollHint = "حرّك رأسك ببطء نحو اليمين";
+        SmartFaceEngine.currentEnrollHint = "انظر مباشرة إلى الكاميرا";
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
 
         int bg = mIsDarkTheme ? Color.parseColor("#000000") : Color.parseColor("#F5F5F7");
         getWindow().setStatusBarColor(bg);
@@ -253,93 +248,6 @@ public class FaceEnrollActivity extends FaceBaseActivity {
         }
     };
 
-    private int getDisplayRotation() {
-        try {
-            if (getDisplay() != null) {
-                return getDisplay().getRotation();
-            }
-        } catch (Throwable ignored) {
-        }
-        return getWindowManager().getDefaultDisplay().getRotation();
-    }
-
-    /**
-     * حافة الكاميرا: من قطع الشاشة (Cutout) تلقائياً، وإلا التعيين القديم حسب الدوران، مع إمكانية التحديد
-     * اليدوي من الإعدادات. نفس المنطق تستخدمه الكبسولة على شاشة القفل فيتطابق الموضعان دائماً.
-     */
-    private int resolveCameraEdge() {
-        int autoEdge = CapsuleGeometry.legacyEdgeForRotation(getDisplayRotation());
-        try {
-            View decor = getWindow().getDecorView();
-            WindowInsets insets = decor.getRootWindowInsets();
-            if (insets != null && insets.getDisplayCutout() != null
-                    && decor.getWidth() > 0 && decor.getHeight() > 0) {
-                List<Rect> rects = insets.getDisplayCutout().getBoundingRects();
-                int[][] arr = new int[rects.size()][];
-                for (int i = 0; i < arr.length; i++) {
-                    Rect r = rects.get(i);
-                    arr[i] = new int[]{r.left, r.top, r.right, r.bottom};
-                }
-                CapsuleGeometry.Anchor a = CapsuleGeometry.fromCutouts(arr, decor.getWidth(), decor.getHeight());
-                if (a != null) {
-                    autoEdge = a.edge;
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        String mode = getSharedPreferences(SmartFaceEngine.PREFS_NAME, MODE_PRIVATE)
-                .getString(SmartFaceEngine.KEY_CAMERA_EDGE, "auto");
-        return CapsuleGeometry.parseEdge(mode, autoEdge);
-    }
-
-    private void positionCameraArrowGuide() {
-        if (mCameraArrowGuide == null) return;
-        int edge = resolveCameraEdge();
-        mCameraArrowGuide.setEdge(edge);
-
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        switch (edge) {
-            case CapsuleGeometry.EDGE_TOP:
-                lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-                lp.topMargin = dp(8);
-                break;
-            case CapsuleGeometry.EDGE_LEFT:
-                lp.gravity = Gravity.LEFT | Gravity.CENTER_VERTICAL;
-                lp.leftMargin = dp(8);
-                break;
-            case CapsuleGeometry.EDGE_BOTTOM:
-                lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-                lp.bottomMargin = dp(8);
-                break;
-            default:
-                lp.gravity = Gravity.RIGHT | Gravity.CENTER_VERTICAL;
-                lp.rightMargin = dp(8);
-                break;
-        }
-        mCameraArrowGuide.setLayoutParams(lp);
-    }
-
-    @Override
-    public void onWindowFocusChanged(boolean hasFocus) {
-        super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) {
-            // عند أول تركيز تكون إدخالات النافذة (قطع الكاميرا) متاحة فيُعاد التموضع بدقة
-            positionCameraArrowGuide();
-        }
-    }
-
-    @Override
-    public void onConfigurationChanged(Configuration newConfig) {
-        super.onConfigurationChanged(newConfig);
-        positionCameraArrowGuide();
-    }
-
-    /**
-     * معاينة كاميرا دائرية كبيرة وواضحة بحجم كامل محاطة بـ 4 أقواس سميكة فقط (يمين، يسار، فوق، تحت)
-     */
     private void init() {
         int pageBg = mIsDarkTheme ? Color.parseColor("#000000") : Color.parseColor("#F5F5F7");
         int primaryText = mIsDarkTheme ? Color.parseColor("#FFFFFF") : Color.parseColor("#1D1D1F");
@@ -353,30 +261,25 @@ public class FaceEnrollActivity extends FaceBaseActivity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER_HORIZONTAL);
-        root.setPadding(dp(24), dp(24), dp(24), dp(32));
+        root.setPadding(dp(12), dp(36), dp(12), dp(32));
         root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
 
         View topSpacer = new View(this);
         topSpacer.setLayoutParams(new LinearLayout.LayoutParams(1, 0, 0.75f));
         root.addView(topSpacer);
 
-        // حاوية الكاميرا الدائرية الكبيرة (276dp) + الأقواس الأربعة السميكة (306dp)
-        int outerRingSize = dp(306);
-        int camCircleSize = dp(274);
+        android.util.DisplayMetrics screen = getResources().getDisplayMetrics();
+        int outerRingSize = Math.min(dp(460), Math.min(screen.widthPixels - dp(24),
+                Math.max(dp(182), screen.heightPixels - dp(265))));
+        int camCircleSize = outerRingSize - dp(30);
 
         FrameLayout cameraRingContainer = new FrameLayout(this);
         cameraRingContainer.setLayoutParams(new LinearLayout.LayoutParams(outerRingSize, outerRingSize));
 
-        mSurface = new CircleSurfaceView(this);
-        mSurface.setPercent(0f);
-        mSurface.setClipToOutline(true);
-        mSurface.setOutlineProvider(new ViewOutlineProvider() {
-            @Override
-            public void getOutline(View view, Outline outline) {
-                outline.setOval(0, 0, view.getWidth(), view.getHeight());
-            }
-        });
-        cameraRingContainer.addView(mSurface, new FrameLayout.LayoutParams(camCircleSize, camCircleSize, Gravity.CENTER));
+        mSurface = new android.view.SurfaceView(this);
+        mSurface.setSecure(true);
+        cameraRingContainer.addView(mSurface, new FrameLayout.LayoutParams(
+                camCircleSize, camCircleSize * 4 / 3, Gravity.CENTER));
 
         // قناع خارجي بلون الخلفية لضمان حواف دائرية مثالية دون تصغير الكاميرا
         CircularOuterMaskView maskView = new CircularOuterMaskView(this, pageBg, camCircleSize);
@@ -391,6 +294,7 @@ public class FaceEnrollActivity extends FaceBaseActivity {
         mFaceEnrollMsg = new TextView(this);
         mFaceEnrollMsg.setText(SmartFaceEngine.currentEnrollHint);
         mFaceEnrollMsg.setTextSize(18f);
+        mFaceEnrollMsg.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         mFaceEnrollMsg.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         mFaceEnrollMsg.setTextColor(primaryText);
         mFaceEnrollMsg.setGravity(Gravity.CENTER);
@@ -427,19 +331,16 @@ public class FaceEnrollActivity extends FaceBaseActivity {
 
         mRootFrame.addView(root, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        mCameraArrowGuide = new CameraEdgeArrowGuideView(this, mIsDarkTheme);
-        mRootFrame.addView(mCameraArrowGuide);
-        positionCameraArrowGuide();
-
         setContentView(mRootFrame);
         syncProgressUi();
 
-        mSurface.postDelayed(new Runnable() {
+        final View preview = mSurface;
+        preview.postDelayed(new Runnable() {
             @Override
             public void run() {
-                if (!isFinishing() && !isDestroyed()) {
+                if (!isFinishing() && !isDestroyed() && !mIsActivityPaused && mSurface == preview) {
                     syncProgressUi();
-                    mSurface.postDelayed(this, 100);
+                    preview.postDelayed(this, 100);
                 }
             }
         }, 100);
@@ -455,12 +356,8 @@ public class FaceEnrollActivity extends FaceBaseActivity {
     }
 
     private void syncProgressUi() {
-        float pct = SmartFaceEngine.currentEnrollPercent;
         int stage = SmartFaceEngine.currentEnrollStage;
 
-        if (mSurface != null) {
-            mSurface.setPercent(pct);
-        }
         if (mRingView != null) {
             mRingView.update(stage,
                     SmartFaceEngine.currentEnrollFaceFound,
@@ -469,11 +366,10 @@ public class FaceEnrollActivity extends FaceBaseActivity {
                     SmartFaceEngine.currentEnrollYawSign,
                     SmartFaceEngine.currentEnrollError);
         }
-        if (mCameraArrowGuide != null) {
-            mCameraArrowGuide.setEnrollStage(stage);
-        }
         if (mFaceEnrollMsg != null) {
-            mFaceEnrollMsg.setText(SmartFaceEngine.currentEnrollHint);
+            if (!android.text.TextUtils.equals(mFaceEnrollMsg.getText(), SmartFaceEngine.currentEnrollHint)) {
+                mFaceEnrollMsg.setText(SmartFaceEngine.currentEnrollHint);
+            }
             mFaceEnrollMsg.setTextColor(SmartFaceEngine.currentEnrollError ? ERROR_RED : mPrimaryTextColor);
         }
         if (mStepBadgeText != null) {
@@ -508,139 +404,6 @@ public class FaceEnrollActivity extends FaceBaseActivity {
             clipPath.addRect(0f, 0f, w, h, Path.Direction.CW);
             clipPath.addCircle(w * 0.5f, h * 0.5f, circleDiameter * 0.5f, Path.Direction.CW);
             canvas.drawPath(clipPath, maskPaint);
-        }
-    }
-
-    private static class CameraEdgeArrowGuideView extends View {
-        private final Paint pillBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint pillStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint arrowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final int blueColor;
-        private final int greenColor;
-        private int stage = 0;
-        private int edge = CapsuleGeometry.EDGE_RIGHT;
-        private float pulsePhase = 0f;
-        private ValueAnimator pulseAnim;
-
-        CameraEdgeArrowGuideView(Context ctx, boolean dark) {
-            super(ctx);
-            float d = ctx.getResources().getDisplayMetrics().density;
-            blueColor = dark ? Color.parseColor("#0A84FF") : Color.parseColor("#007AFF");
-            greenColor = dark ? Color.parseColor("#30D158") : Color.parseColor("#34C759");
-
-            pillBgPaint.setColor(dark ? Color.parseColor("#E614161B") : Color.parseColor("#F0E5E5EA"));
-            pillBgPaint.setStyle(Paint.Style.FILL);
-
-            pillStrokePaint.setColor(dark ? Color.parseColor("#330A84FF") : Color.parseColor("#33007AFF"));
-            pillStrokePaint.setStyle(Paint.Style.STROKE);
-            pillStrokePaint.setStrokeWidth(1.2f * d);
-
-            arrowPaint.setColor(blueColor);
-            arrowPaint.setStyle(Paint.Style.STROKE);
-            arrowPaint.setStrokeCap(Paint.Cap.ROUND);
-            arrowPaint.setStrokeJoin(Paint.Join.ROUND);
-            arrowPaint.setStrokeWidth(2.4f * d);
-
-            pulseAnim = ValueAnimator.ofFloat(0f, 1f);
-            pulseAnim.setDuration(900L);
-            pulseAnim.setRepeatCount(ValueAnimator.INFINITE);
-            pulseAnim.setRepeatMode(ValueAnimator.REVERSE);
-            pulseAnim.setInterpolator(new LinearInterpolator());
-            pulseAnim.addUpdateListener(a -> {
-                pulsePhase = (float) a.getAnimatedValue();
-                invalidate();
-            });
-            pulseAnim.start();
-        }
-
-        void setEnrollStage(int stage) {
-            if (this.stage != stage) {
-                this.stage = stage;
-                invalidate();
-            }
-        }
-
-        void setEdge(int edge) {
-            if (this.edge != edge) {
-                this.edge = edge;
-                requestLayout();
-                invalidate();
-            }
-        }
-
-        @Override
-        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-            float d = getResources().getDisplayMetrics().density;
-            boolean horizontalPill = (edge == CapsuleGeometry.EDGE_TOP || edge == CapsuleGeometry.EDGE_BOTTOM);
-            int w = (int) ((horizontalPill ? 92f : 42f) * d);
-            int h = (int) ((horizontalPill ? 42f : 92f) * d);
-            setMeasuredDimension(w, h);
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
-            float d = getResources().getDisplayMetrics().density;
-            float w = getWidth();
-            float h = getHeight();
-            float r = Math.min(w, h) * 0.5f;
-
-            RectF box = new RectF(1f * d, 1f * d, w - 1f * d, h - 1f * d);
-            canvas.drawRoundRect(box, r, r, pillBgPaint);
-            canvas.drawRoundRect(box, r, r, pillStrokePaint);
-
-            float cx = w * 0.5f;
-            float cy = h * 0.5f;
-            float shift = (pulsePhase - 0.5f) * 5f * d;
-
-            if (stage >= 4) {
-                arrowPaint.setColor(greenColor);
-                Path check = new Path();
-                check.moveTo(cx - 7f * d, cy);
-                check.lineTo(cx - 2f * d, cy + 5f * d);
-                check.lineTo(cx + 8f * d, cy - 6f * d);
-                canvas.drawPath(check, arrowPaint);
-                return;
-            }
-
-            arrowPaint.setColor(blueColor);
-            switch (stage) {
-                case 0:
-                    drawChevron(canvas, cx - 3f * d + shift, cy, 6f * d, 0f);
-                    drawChevron(canvas, cx + 6f * d + shift, cy, 6f * d, 0f);
-                    break;
-                case 1:
-                    drawChevron(canvas, cx + 3f * d - shift, cy, 6f * d, 180f);
-                    drawChevron(canvas, cx - 6f * d - shift, cy, 6f * d, 180f);
-                    break;
-                case 2:
-                    drawChevron(canvas, cx, cy + 3f * d - shift, 6f * d, -90f);
-                    drawChevron(canvas, cx, cy - 6f * d - shift, 6f * d, -90f);
-                    break;
-                case 3:
-                    drawChevron(canvas, cx, cy - 3f * d + shift, 6f * d, 90f);
-                    drawChevron(canvas, cx, cy + 6f * d + shift, 6f * d, 90f);
-                    break;
-            }
-        }
-
-        private void drawChevron(Canvas canvas, float cx, float cy, float size, float angleDeg) {
-            canvas.save();
-            canvas.rotate(angleDeg, cx, cy);
-            Path p = new Path();
-            p.moveTo(cx - size * 0.45f, cy - size * 0.75f);
-            p.lineTo(cx + size * 0.45f, cy);
-            p.lineTo(cx - size * 0.45f, cy + size * 0.75f);
-            canvas.drawPath(p, arrowPaint);
-            canvas.restore();
-        }
-
-        @Override
-        protected void onDetachedFromWindow() {
-            super.onDetachedFromWindow();
-            if (pulseAnim != null) {
-                pulseAnim.cancel();
-            }
         }
     }
 

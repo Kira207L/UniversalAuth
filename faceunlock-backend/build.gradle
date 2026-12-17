@@ -42,10 +42,45 @@ dependencies {
     implementation 'com.google.mlkit:face-detection:16.1.7'
     implementation 'com.google.mlkit:face-mesh-detection:16.0.0-beta2'
     implementation 'org.tensorflow:tensorflow-lite:2.16.1'
-    implementation 'org.tensorflow:tensorflow-lite-support:0.4.4'
-    implementation 'androidx.security:security-crypto:1.1.0-alpha06'
 
     testImplementation 'junit:junit:4.13.2'
     androidTestImplementation 'androidx.test.ext:junit:1.1.3'
     androidTestImplementation 'androidx.test.espresso:espresso-core:3.4.0'
 }
+
+// These exact weights define preprocessing, embedding dimension and class order.
+// Extract data only. Never install or execute code from the distribution.
+def weights = [
+    'mobilefacenet.tflite': ['face_recognition.tflite', 'be4bc7cfc53f7bc336d0f28b1ab92535f618c913a422b683210750f6b5354854'],
+    'silentface.tflite': ['minifasnet.tflite', '4ff758f470b757d9005b418c9978693f09b8f2a5e7b7ee848c160db21208e1b2']
+]
+def archiveHash = 'bca8fed91c93b32a1c6aae37b1759bc0d72dffa2992648c31d17515bbcb2e28e'
+def modelDir = layout.buildDirectory.dir('generated/astraModels')
+android.sourceSets.main.assets.srcDir(modelDir)
+def prepareModels = tasks.register('prepareModels') {
+    inputs.property('weights', weights)
+    inputs.property('archiveHash', archiveHash)
+    outputs.dir(modelDir)
+    doLast {
+        def sha = { bytes -> java.security.MessageDigest.getInstance('SHA-256').digest(bytes).encodeHex().toString() }
+        def archive = new File(gradle.gradleUserHomeDir, "astra/${archiveHash}.tgz")
+        if (!archive.exists()) {
+            if (gradle.startParameter.offline) throw new GradleException("Missing model cache: $archive")
+            def url = new URL('https://registry.npmjs.org/face-liveness-recognition/-/face-liveness-recognition-1.2.1.tgz')
+            def bytes = url.getBytes(connectTimeout: 15000, readTimeout: 60000)
+            if (sha(bytes) != archiveHash) throw new GradleException('Untrusted model archive')
+            archive.parentFile.mkdirs()
+            archive.bytes = bytes
+        }
+        if (sha(archive.bytes) != archiveHash) throw new GradleException("Invalid cache: $archive")
+        def files = tarTree(resources.gzip(archive))
+        def dest = modelDir.get().asFile
+        dest.mkdirs()
+        weights.each { source, spec ->
+            def data = files.matching { include "package/android/src/main/assets/$source" }.singleFile.bytes
+            if (sha(data) != spec[1]) throw new GradleException("Unexpected weights: $source")
+            new File(dest, spec[0]).bytes = data
+        }
+    }
+}
+tasks.named('preBuild').configure { dependsOn prepareModels }

@@ -1,7 +1,5 @@
 package ax.nd.faceunlock.backend;
 
-import android.annotation.SuppressLint;
-import android.app.Application;
 import android.content.Context;
 import android.util.Log;
 
@@ -25,24 +23,15 @@ public class FaceUnlockVendorImpl extends Lite {
         return sInstance;
     }
 
-    @SuppressLint("PrivateApi")
-    private Context getAppContext() {
-        try {
-            Application app = (Application) Class.forName("android.app.ActivityThread")
-                    .getMethod("currentApplication")
-                    .invoke(null);
-            if (app != null) {
-                return app.getApplicationContext();
-            }
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to obtain Application context", e);
-        }
-        return null;
+    private Context appContext;
+
+    public synchronized void setAppContext(Context context) {
+        appContext = context.getApplicationContext();
     }
 
     private synchronized void ensureEngine() {
         if (smartEngine == null) {
-            Context ctx = getAppContext();
+            Context ctx = appContext;
             if (ctx != null) {
                 smartEngine = new SmartFaceEngine(ctx);
                 smartEngine.initStorage(storagePath, customEncryptor);
@@ -53,11 +42,12 @@ public class FaceUnlockVendorImpl extends Lite {
     }
 
     @Override
-    public void initHandle(String str, UnlockEncryptor unlockEncryptor) {
+    public synchronized void initHandle(String str, UnlockEncryptor unlockEncryptor) {
         this.storagePath = str;
         this.customEncryptor = unlockEncryptor;
-        ensureEngine();
-        if (smartEngine != null) {
+        if (smartEngine == null) {
+            ensureEngine();
+        } else {
             smartEngine.initStorage(str, unlockEncryptor);
         }
     }

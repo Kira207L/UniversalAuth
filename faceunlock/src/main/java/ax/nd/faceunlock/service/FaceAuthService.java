@@ -49,8 +49,7 @@ public class FaceAuthService extends Service {
     private FacePPImpl mFaceAuth;
     private PendingIntent mIdleTimeoutIntent;
     private boolean mOnIdleTimer;
-    // The idle timeout (no real unlock for DEFAULT_IDLE_TIMEOUT_MS) is the only lockout state left.
-    // Failed scans are never counted: there is no attempt-limit lockout.
+    // The lockscreen service separately limits consecutive failed sessions.
     private Integer mLockoutType = LOCKOUT_TYPE_DISABLED;
     private static final int LOCKOUT_TYPE_DISABLED = 0;
     private static final int LOCKOUT_TYPE_IDLE = 3;
@@ -82,12 +81,12 @@ public class FaceAuthService extends Service {
     private final CameraFaceAuthController.ServiceCallback mCameraAuthControllerCallback = new CameraFaceAuthController.ServiceCallback() {
 
         @Override
-        public int handlePreviewData(byte[] bArr, int i, int i2) {
+        public int handlePreviewData(byte[] bArr, int i, int i2, int rotation) {
             int[] iArr = new int[20];
             if (Util.DEBUG) {
                 Log.d(FaceAuthService.TAG, "handleData start");
             }
-            int compare = mFaceAuth.compare(bArr, i, i2, 0, true, true, iArr);
+            int compare = mFaceAuth.compare(bArr, i, i2, rotation, true, true, iArr);
             if (Util.DEBUG) {
                 Log.d(TAG, "handleData result = " + compare + " run: fake = " + iArr[0] + ", low = " + iArr[1] + ", compare score:" + iArr[2] + " live score:" + (((double) iArr[3]) / 100.0d));
             }
@@ -166,10 +165,6 @@ public class FaceAuthService extends Service {
                 try {
                     int i4 = iArr[0] + 1;
                     if (saveFeature == 0) {
-                        int intValue = mShareUtil.getIntValueByKey(AppConstants.SHARED_KEY_FACE_ID);
-                        if (intValue > 0) {
-                            mFaceAuth.deleteFeature(intValue);
-                        }
                         if (i4 > 0) {
                             mShareUtil.saveIntValue(AppConstants.SHARED_KEY_FACE_ID, i4);
                             mShareUtil.saveByteArrayValue(AppConstants.SHARED_KEY_ENROLL_TOKEN, mEnrollToken);
@@ -248,13 +243,14 @@ public class FaceAuthService extends Service {
         mFaceAuth = preloadedInstance.getImpl();
         mUserId = Util.getUserId(this);
         mAlarmManager = getSystemService(AlarmManager.class);
-        mIdleTimeoutIntent = PendingIntent.getBroadcast(getApplicationContext(), 0, new Intent(ALARM_TIMEOUT_FREEZED), PendingIntent.FLAG_IMMUTABLE);
+        mIdleTimeoutIntent = PendingIntent.getBroadcast(getApplicationContext(), 0, new Intent(ALARM_TIMEOUT_FREEZED).setPackage(getPackageName()), PendingIntent.FLAG_IMMUTABLE);
         IntentFilter intentFilter = new IntentFilter();
         intentFilter.addAction(ALARM_TIMEOUT_FREEZED);
         intentFilter.addAction(Intent.ACTION_SCREEN_OFF);
         intentFilter.addAction(Intent.ACTION_USER_PRESENT);
         intentFilter.setPriority(IntentFilter.SYSTEM_HIGH_PRIORITY);
-        registerReceiver(mReceiver, intentFilter, RECEIVER_EXPORTED);
+        if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(mReceiver, intentFilter, RECEIVER_NOT_EXPORTED);
+        else registerReceiver(mReceiver, intentFilter);
         if (Util.DEBUG) {
             Log.d(TAG, "OnCreate end");
         }
@@ -379,12 +375,7 @@ public class FaceAuthService extends Service {
                 }
             } else {
                 mEnrollToken = bArr;
-                int intValue = mShareUtil.getIntValueByKey(AppConstants.SHARED_KEY_FACE_ID);
-                if (intValue > 0) {
-                    mFaceAuth.deleteFeature(intValue - 1);
-                    mShareUtil.removeSharePreferences(AppConstants.SHARED_KEY_FACE_ID);
-                    mShareUtil.removeSharePreferences(AppConstants.SHARED_KEY_ENROLL_TOKEN);
-                }
+                // The engine replaces the encrypted template set only after a complete enrollment.
                 resetLockoutCount();
                 mWorkHandler.post(() -> {
                     mFaceAuth.saveFeatureStart();

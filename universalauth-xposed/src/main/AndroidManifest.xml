@@ -2,15 +2,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="ax.nd.universalauth.xposed">
 
-    <uses-permission android:name="android.permission.CAMERA" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
-
     <permission
-        android:name="ax.nd.universalauth.permission.UNLOCK_DEVICE"
+        android:name="ax.nd.universalauth.permission.SIGNED_UNLOCK"
         android:label="@string/unlock_device_permission_label"
         android:description="@string/unlock_device_permission_desc"
-        android:protectionLevel="dangerous" />
+        android:protectionLevel="signature" />
 
     <application
         android:allowBackup="true"
@@ -31,10 +27,5 @@
             android:name="xposedscope"
             android:resource="@array/xposed_scope"/>
 
-        <service
-            android:name="ax.nd.universalauth.xposed.LivenessVerifierService"
-            android:enabled="true"
-            android:exported="true"
-            android:foregroundServiceType="camera" />
     </application>
 </manifest>

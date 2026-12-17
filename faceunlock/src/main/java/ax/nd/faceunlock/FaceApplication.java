@@ -62,12 +62,12 @@ public class FaceApplication extends Application {
         IntentFilter intentFilter = new IntentFilter();
         intentFilter.addAction(Intent.ACTION_USER_PRESENT);
         intentFilter.setPriority(IntentFilter.SYSTEM_HIGH_PRIORITY);
-        registerReceiver(mReceiver, intentFilter, null, null, RECEIVER_EXPORTED);
+        registerReceiver(mReceiver, intentFilter);
         getPackageManager().setComponentEnabledSetting(new ComponentName(this, SetupFaceIntroActivity.class),
                 PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
                 PackageManager.DONT_KILL_APP);
         Util.setFaceUnlockAvailable(getApplicationContext());
-        LibManager.INSTANCE.init(this);
+        ax.nd.faceunlock.backend.FaceUnlockVendorImpl.getInstance().setAppContext(this);
         prefs = new Prefs(this);
         facePreloader = new FacePPPreloader(this);
     }

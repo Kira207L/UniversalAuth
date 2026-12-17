@@ -9,17 +9,7 @@ import android.view.Choreographer;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 
-/**
- * حلقة التسجيل: 4 قطاعات (يمين، يسار، أعلى، أسفل) من علامات شعاعية على طراز Face ID.
- *
- * - القطاع الحالي يضيء من منتصفه نحو الطرفين بحسب تقدّم حركة الرأس الفعلية (لحظياً، بنابض).
- * - عند اكتمال مرحلة يتحول قطاعها للأخضر موجةً من المنتصف، مع اهتزاز خفيف ونبضة للحلقة كلها.
- * - عند غياب الوجه تخفت الحلقة وتبقى في انتظار.
- * - عند خطأ حفظ تتحول العلامات النشطة إلى الأحمر.
- *
- * الحركة بنوابض مستقلة عن معدّل الإطارات وتُدار بـ Choreographer (بلا ValueAnimator).
- * تُستدعى {@link #update} من خيط الواجهة (النشاط يستدعيها كل 100ms).
- */
+/** Four continuous arcs follow the accepted enrollment poses. */
 public class EnrollRingView extends View {
 
     private final Paint tickPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -150,52 +140,22 @@ public class EnrollRingView extends View {
         final float h = getHeight();
         if (w <= 0f || h <= 0f) return;
 
-        final float rOuter = Math.min(w, h) * 0.5f - 5f * density;
-        final float baseLen = 9f * density;
-        final float visible = faceVisible.get();
-        final float popV = pop.get();
-
-        canvas.save();
-        float sc = 1f + 0.025f * popV;
-        canvas.scale(sc, sc, w * 0.5f, h * 0.5f);
-        canvas.translate(w * 0.5f, h * 0.5f);
-
-        final boolean allDone = stage >= EnrollRingGeometry.STAGES;
-
-        for (int s = 0; s < EnrollRingGeometry.STAGES; s++) {
-            final boolean isCurrent = (s == stage) && !allDone;
-            final float d = done[s].get();
-            for (int t = 0; t < EnrollRingGeometry.TICKS_PER_STAGE; t++) {
-                final float dist = EnrollRingGeometry.distanceFromCenter(t);
-
-                // اكتمال القطاع: موجة خضراء من المنتصف نحو الأطراف
-                float tickDone = clamp01(d * 1.6f - dist * 0.6f);
-
-                // تقدّم الرأس: يضيء القطاع من المنتصف نحو الطرفين
-                float filled = 0f;
-                if (isCurrent) {
-                    filled = clamp01((progress.get() - dist) * 6f + 0.5f);
-                    if (progress.get() < 0.02f) {
-                        // قبل أي حركة: نبضة هادئة تسير على علامات القطاع الحالي تدعو للحركة
-                        float ph = 0.5f + 0.5f * (float) Math.sin((wave - dist * 0.5f) * 2f * Math.PI);
-                        filled = 0.28f * ph;
-                    }
-                }
-
-                int base = mix(inactiveColor, error && isCurrent ? errorColor : activeColor, filled);
-                int color = mix(base, doneColor, tickDone);
-
-                float alphaDim = 0.45f + 0.55f * visible;
-                float alpha = (isCurrent || tickDone > 0f) ? 1f : alphaDim;
-                tickPaint.setColor(color);
-                tickPaint.setAlpha((int) (255f * alpha));
-
-                float len = baseLen * (1f + 0.40f * filled + 0.55f * tickDone);
-                EnrollRingGeometry.tickEnds(s, t, rOuter, len, ends);
-                canvas.drawLine(ends[0], ends[1], ends[2], ends[3], tickPaint);
-            }
+        float r = Math.min(w, h) * .5f - 7.5f * density;
+        float cx = w * .5f, cy = h * .5f;
+        for (int i = 0; i < done.length; i++) {
+            float center = EnrollRingGeometry.tickAngleDeg(i, EnrollRingGeometry.TICKS_PER_STAGE / 2);
+            float completed = clamp01(done[i].get());
+            boolean current = i == stage;
+            float attention = current ? .6f + .4f * progress.get() : 0;
+            int base = mix(inactiveColor, error ? errorColor : activeColor, attention);
+            tickPaint.setColor(mix(base, doneColor, completed));
+            if (!current && i >= stage) tickPaint.setAlpha(110);
+            float breath = (float) Math.sin(wave * 2 * Math.PI);
+            float width = current ? 6 + breath + 2 * faceVisible.get() : 4 + 2 * completed;
+            tickPaint.setStrokeWidth((width + pop.get()) * density);
+            float sweep = current ? 58 + progress.get() * 18 : 76;
+            canvas.drawArc(cx-r, cy-r, cx+r, cy+r, center-sweep/2, sweep, false, tickPaint);
         }
-        canvas.restore();
     }
 
     private static float clamp01(float v) {

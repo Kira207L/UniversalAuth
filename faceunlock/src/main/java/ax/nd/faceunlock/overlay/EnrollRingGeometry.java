@@ -38,7 +38,7 @@ public final class EnrollRingGeometry {
         float v;
         switch (stage) {
             case 0:
-                v = Math.abs(yaw) / 12f;
+                v = (yaw * yawSign) / 12f;
                 break;
             case 1:
                 v = (yaw * -yawSign) / 12f;

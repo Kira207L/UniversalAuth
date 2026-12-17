@@ -33,6 +33,18 @@ public final class GlyphPaths {
         corner(s, -h, h, 1f, -1f, arm, r);
     }
 
+    /** Carry the top brackets into the shackle and the lower pair into the body. */
+    public static void morphFrame(PathSink s, float inset, float morph) {
+        float t = clamp(morph, 0f, 1f);
+        float h = (1f - inset) * (1 - t);
+        for (int sign = -1; sign <= 1; sign += 2) {
+            corner(s, sign * (h + .30f*t), -h - .69f*t, -sign, 1,
+                    .44f - .14f*t, .27f);
+            corner(s, sign * (h + .50f*t), h + .68f*t, -sign, -1,
+                    .44f + .06f*t, .27f - .10f*t);
+        }
+    }
+
     private static void corner(PathSink s, float cx, float cy, float dx, float dy, float arm, float r) {
         s.moveTo(cx, cy + dy * arm);
         s.lineTo(cx, cy + dy * r);

@@ -79,7 +79,7 @@ class FaceAuthActivity : AppCompatActivity(), FaceAuthServiceCallbacks {
         })
 
         statusView = TextView(this).apply {
-            text = "انظر إلى الكاميرا الأمامية…"
+            text = "انظر إلى الكاميرا وارمش مرة واحدة…"
             textSize = 18f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(primary)
@@ -145,7 +145,7 @@ class FaceAuthActivity : AppCompatActivity(), FaceAuthServiceCallbacks {
     private fun beginScan() {
         finished = false
         startElapsed = SystemClock.elapsedRealtime()
-        statusView.text = "انظر إلى الكاميرا الأمامية…"
+        statusView.text = "انظر إلى الكاميرا وارمش مرة واحدة…"
         statusView.setTextColor(primary)
         controller?.start()
     }
@@ -165,7 +165,7 @@ class FaceAuthActivity : AppCompatActivity(), FaceAuthServiceCallbacks {
         sb.append("نسيج الجلد: ").append(v(SmartFaceEngine.diagSharp)).append(" / ").append(v(SmartFaceEngine.diagSharpMin)).append(mark(SmartFaceEngine.diagSharp, SmartFaceEngine.diagSharpMin)).append('\n')
         sb.append("تباين اللون: ").append(v(SmartFaceEngine.diagChroma)).append(" / ").append(v(SmartFaceEngine.diagChromaMin)).append(mark(SmartFaceEngine.diagChroma, SmartFaceEngine.diagChromaMin)).append('\n')
         sb.append("المطابقة: ").append(v(SmartFaceEngine.diagMatch)).append(" / ").append(v(SmartFaceEngine.diagMatchMin)).append(mark(SmartFaceEngine.diagMatch, SmartFaceEngine.diagMatchMin)).append('\n')
-        sb.append("العمق ثلاثي الأبعاد: ").append(v(SmartFaceEngine.diagDepth)).append('\n')
+        sb.append("هندسة الوجه التقديرية: ").append(v(SmartFaceEngine.diagDepth)).append('\n')
         sb.append("مكافحة التزييف: ").append(v(SmartFaceEngine.diagSpoof)).append(" / ").append(v(SmartFaceEngine.diagSpoofMin)).append(mark(SmartFaceEngine.diagSpoof, SmartFaceEngine.diagSpoofMin)).append('\n')
         sb.append("الإطارات الحيّة المتتالية: ").append(SmartFaceEngine.diagStreak)
         metricsView.text = sb.toString()

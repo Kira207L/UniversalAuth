@@ -47,7 +47,7 @@ public class EnrollRingGeometryTest {
     public void headProgressMatchesEngineThresholds() {
         // المرحلة 0: أي اتجاه أفقي حتى 12°
         assertEquals(0.5, EnrollRingGeometry.headProgress(0, 6f, 0f, 1f), 1e-6);
-        assertEquals(0.5, EnrollRingGeometry.headProgress(0, -6f, 0f, 1f), 1e-6);
+        assertEquals(0.0, EnrollRingGeometry.headProgress(0, -6f, 0f, 1f), 1e-6);
         assertEquals(1.0, EnrollRingGeometry.headProgress(0, 30f, 0f, 1f), 1e-6);
         // المرحلة 1: الاتجاه المعاكس لما سُجّل في الأولى
         assertEquals(1.0, EnrollRingGeometry.headProgress(1, -15f, 0f, 1f), 1e-6);

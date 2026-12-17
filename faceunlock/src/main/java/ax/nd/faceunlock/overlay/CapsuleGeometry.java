@@ -20,13 +20,8 @@ public final class CapsuleGeometry {
     /** تداخل الحبّة خلف الإطار (بكسل) كي لا يظهر خط فاصل مع الحافة. */
     public static final float BEZEL_OVERLAP_PX = 2f;
 
-    public static final float PILL_MIN_DEPTH_DP = 34f;
-    public static final float GLYPH_R_DP = 10.5f;
-    public static final float SIDE_GAP_DP = 8f;
-    public static final float PAD_DP = 11f;
+    public static final float GLYPH_R_DP = 11f;
     public static final float MAX_HOLE_LEN_DP = 140f;
-
-    private static final float KAPPA = 0.5522847498f;
 
     public static final class Layout {
         public float halfW;
@@ -63,55 +58,31 @@ public final class CapsuleGeometry {
 
     public static void layout(Layout o, float p, float holeLenPx, float holeDepthPx, float density) {
         float dp = density;
-        float holeHalf = Math.max(Math.min(holeLenPx, MAX_HOLE_LEN_DP * dp), 10f * dp) * 0.5f;
-        float gR = GLYPH_R_DP * dp;
-        float fullHalfW = holeHalf + (SIDE_GAP_DP + PAD_DP) * dp + 2f * gR;
-        float fullDepth = Math.max(PILL_MIN_DEPTH_DP * dp, holeDepthPx + 6f * dp);
-        float startHalfW = holeHalf + 3f * dp;
-        // فتحة القطع (Cutout) تشمل هامشاً أكبر من الثقب الفعلي، فنبدأ بنحو 60% منها
-        float startDepth = Math.max(holeDepthPx * 0.6f, 10f * dp);
-
-        float e = p < 0f ? 0f : p;
-        o.halfW = lerp(startHalfW, fullHalfW, e);
-        o.depth = lerp(startDepth, fullDepth, e);
-        // زوايا سفلية مستديرة بنصف قطر ~62% من العمق: "لسان" أنيق ملتصق بالحافة لا وعاء مفرط الاستدارة
-        o.radius = Math.min(o.depth * 0.62f, o.halfW * 0.98f);
-
-        float side = holeHalf + SIDE_GAP_DP * dp + gR;
-        o.glyphU = -side;
-        o.glyphV = o.depth * 0.5f;
-        o.glyphR = gR * (0.55f + 0.45f * clamp01(p));
-        o.dotsU = side;
-        o.contentAlpha = smoothstep(0.45f, 0.95f, p);
-        o.pillAlpha = smoothstep(0.0f, 0.22f, p);
+        float holeHalf = Math.min(holeLenPx, MAX_HOLE_LEN_DP * dp) * .5f;
+        float bottom = holeDepthPx > 0 ? holeDepthPx : 8 * dp;
+        float extension = Math.max(0f, p);
+        float targetWidth = Math.max(61f * dp, holeHalf + 37f * dp);
+        o.halfW = lerp(Math.max(7f * dp, holeHalf), targetWidth, (float) Math.sqrt(extension));
+        o.depth = lerp(1f, bottom + 35f * dp, extension);
+        o.radius = o.depth * .5f;
+        o.glyphU = 0;
+        o.glyphV = o.depth - 18f * dp * extension;
+        o.glyphR = GLYPH_R_DP * dp * (.55f + .45f * clamp01(p));
+        o.contentAlpha = smoothstep(.76f, .99f, p);
+        o.pillAlpha = p > 0 ? 1 : 0;
     }
 
-    /** مسار الحبّة المرئية: مسطّحة عند الحافة، وزواياها السفلى مستديرة. */
+    /** Horizontal tangents join the bezel to the two shoulders and the rounded tip. */
     public static void pill(PathSink s, Layout o, float bezelPx) {
-        float top = -bezelPx;
-        float r = o.radius;
-        float k = KAPPA * r;
-        s.moveTo(-o.halfW, top);
-        s.lineTo(-o.halfW, o.depth - r);
-        s.cubicTo(-o.halfW, o.depth - r + k, -o.halfW + r - k, o.depth, -o.halfW + r, o.depth);
-        s.lineTo(o.halfW - r, o.depth);
-        s.cubicTo(o.halfW - r + k, o.depth, o.halfW, o.depth - r + k, o.halfW, o.depth - r);
-        s.lineTo(o.halfW, top);
+        float w = o.halfW, h = o.depth;
+        s.moveTo(-w, -bezelPx);
+        s.cubicTo(-.46f*w, -bezelPx, -.53f*w, h, 0, h);
+        s.cubicTo(.53f*w, h, .46f*w, -bezelPx, w, -bezelPx);
         s.close();
     }
 
-    /** يطابق التعيين القديم للتوافق عند عدم وجود قطع: 0→يمين، 90→أعلى، 180→يسار، 270→أسفل. */
-    public static int legacyEdgeForRotation(int surfaceRotation) {
-        switch (surfaceRotation) {
-            case 1:
-                return EDGE_TOP;
-            case 2:
-                return EDGE_LEFT;
-            case 3:
-                return EDGE_BOTTOM;
-            default:
-                return EDGE_RIGHT;
-        }
+    public static int rotatedEdge(int naturalEdge, int surfaceRotation) {
+        return (naturalEdge - surfaceRotation + 4) % 4;
     }
 
     /** "top"/"right"/"bottom"/"left" => الحافة، وغير ذلك (auto) => autoEdge. */
@@ -138,7 +109,7 @@ public final class CapsuleGeometry {
      */
     public static Anchor fromCutouts(int[][] rects, int w, int h) {
         if (rects == null || w <= 0 || h <= 0) return null;
-        float tol = Math.max(3f, 0.015f * Math.min(w, h));
+        float tol = Math.max(3f, 0.065f * Math.min(w, h));
         int best = -1;
         long bestArea = Long.MAX_VALUE;
         for (int i = 0; i < rects.length; i++) {

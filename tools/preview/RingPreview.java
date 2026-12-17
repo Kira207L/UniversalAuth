@@ -47,29 +47,16 @@ public class RingPreview {
         g.translate(size / 2f, size / 2f);
         g.setStroke(new BasicStroke(3.2f * D, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
         boolean allDone = stage >= 4;
-        float[] e = new float[4];
         for (int s = 0; s < 4; s++) {
-            boolean cur = (s == stage) && !allDone;
-            for (int t = 0; t < EnrollRingGeometry.TICKS_PER_STAGE; t++) {
-                float dist = EnrollRingGeometry.distanceFromCenter(t);
-                float tickDone = clamp01(done[s] * 1.6f - dist * 0.6f);
-                float filled = 0f;
-                if (cur) {
-                    filled = clamp01((progress - dist) * 6f + 0.5f);
-                    if (progress < 0.02f) {
-                        float ph = 0.5f + 0.5f * (float) Math.sin((0.25f - dist * 0.5f) * 2f * Math.PI);
-                        filled = 0.28f * ph;
-                    }
-                }
-                Color base = mix(inactive, (error && cur) ? err : active, filled);
-                Color c = mix(base, doneC, tickDone);
-                float alphaDim = 0.45f + 0.55f * visible;
-                float alpha = (cur || tickDone > 0f) ? 1f : alphaDim;
-                g.setColor(new Color(c.getRed(), c.getGreen(), c.getBlue(), (int) (255 * alpha)));
-                float len = baseLen * (1f + 0.40f * filled + 0.55f * tickDone);
-                EnrollRingGeometry.tickEnds(s, t, rOuter, len, e);
-                g.draw(new Line2D.Float(e[0], e[1], e[2], e[3]));
-            }
+            boolean cur = s == stage && !allDone;
+            float center = EnrollRingGeometry.tickAngleDeg(s, EnrollRingGeometry.TICKS_PER_STAGE / 2);
+            float sweep = cur ? 58 + progress * 18 : 76;
+            Color base = mix(inactive, error ? err : active, cur ? .6f + .4f * progress : 0);
+            g.setColor(mix(base, doneC, done[s]));
+            g.setStroke(new BasicStroke((cur ? 6 + 2 * visible : 4 + 2 * done[s]) * D,
+                    BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            g.draw(new java.awt.geom.Arc2D.Float(-rOuter,-rOuter,2*rOuter,2*rOuter,
+                    -center-sweep/2, sweep, java.awt.geom.Arc2D.OPEN));
         }
         g.setTransform(t0);
     }

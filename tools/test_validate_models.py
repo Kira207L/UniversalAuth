@@ -109,10 +109,14 @@ class ValidateModelsTest(unittest.TestCase):
                 f.write(build_tflite([([1, 112, 112, 3], 0)], [([1, 192], 0)]))
             with open(os.path.join(d, 'minifasnet.tflite'), 'wb') as f:
                 f.write(build_tflite([([1, 256, 256, 3], 0)], [([1, 8], 0), ([1, 8], 0)]))
-            self.assertEqual(vm.validate_dir(d, strict_spoof=False), 0)   # تحذير فقط
-            self.assertEqual(vm.validate_dir(d, strict_spoof=True), 1)    # يفشل عند الطلب
+            self.assertEqual(vm.validate_dir(d), 1)
+            os.remove(os.path.join(d, 'minifasnet.tflite'))
+            self.assertEqual(vm.validate_dir(d), 1)
+            with open(os.path.join(d, 'minifasnet.tflite'), 'wb') as f:
+                f.write(build_tflite([([1, 3, 80, 80], 0)], [([1, 3], 0)]))
+            self.assertEqual(vm.validate_dir(d), 0)
             os.remove(os.path.join(d, 'face_recognition.tflite'))
-            self.assertEqual(vm.validate_dir(d, strict_spoof=False), 1)   # التعرّف مفقود => فشل
+            self.assertEqual(vm.validate_dir(d), 1)
 
 
 if __name__ == '__main__':

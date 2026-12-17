@@ -18,7 +18,7 @@ interface FaceAuthServiceCallbacks {
 }
 
 class FaceAuthServiceController(private val context: Context, private val cb: FaceAuthServiceCallbacks) {
-    private var serviceBound = false
+    @Volatile private var serviceBound = false
     private val authCallback = object : IFaceServiceReceiver.Stub() {
         @Throws(RemoteException::class)
         override fun onEnrollResult(faceId: Int, userId: Int, remaining: Int) {
@@ -28,10 +28,8 @@ class FaceAuthServiceController(private val context: Context, private val cb: Fa
 
         @Throws(RemoteException::class)
         override fun onAuthenticated(faceId: Int, userId: Int, token: ByteArray?) {
+            if (!serviceBound) return
             if(userId == -1) {
-                // onAuthenticated is also called when the scan window times out without a match.
-                // A timeout is NOT a failed attempt: face unlock keeps no failure counter and never
-                // locks itself out. Just end this scan; the next wake starts a fresh one.
                 onError(BiometricFaceConstants.FACE_ERROR_TIMEOUT, 0)
             } else {
                 Log.d(TAG, "Authentication OK: $faceId, $userId")
@@ -42,6 +40,7 @@ class FaceAuthServiceController(private val context: Context, private val cb: Fa
 
         @Throws(RemoteException::class)
         override fun onError(error: Int, vendorCode: Int) {
+            if (!serviceBound) return
             val clientErrId = FaceManager.calcClientMsgId(error, vendorCode)
             val message = FaceManager.getErrorString(context, error, vendorCode)
             Log.d(TAG, "FaceAuthActivity callback onError: $clientErrId, $error, $vendorCode, $message")
@@ -64,6 +63,7 @@ class FaceAuthServiceController(private val context: Context, private val cb: Fa
     private var authBinder: IFaceService? = null
     private val faceAuthConn: ServiceConnection = object : ServiceConnection {
         override fun onServiceConnected(componentName: ComponentName, iBinder: IBinder) {
+            if (!serviceBound) return
             authBinder = iBinder as IFaceService
             try {
                 (authBinder ?: return).setCallback(authCallback)

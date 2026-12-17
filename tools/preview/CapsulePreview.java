@@ -88,10 +88,6 @@ public class CapsulePreview {
         CapsuleGeometry.pill(pill, L, CapsuleGeometry.BEZEL_OVERLAP_PX);
         g.setColor(new Color(0f, 0f, 0f, clamp(L.pillAlpha)));
         g.fill(pill.p);
-        g.setColor(new Color(1f, 1f, 1f, clamp(0.165f * L.pillAlpha)));
-        g.setStroke(new BasicStroke(1.1f * DENSITY * 0.5f));
-        g.draw(pill.p);
-
         // الأيقونة (قائمة بالنسبة للشاشة: تعاكس دوران الحافة)
         float alpha = L.contentAlpha;
         AffineTransform local = g.getTransform();
@@ -100,15 +96,6 @@ public class CapsulePreview {
         g.scale(L.glyphR, L.glyphR);
         drawGlyph(g, s, alpha);
         g.setTransform(local);
-
-        // مؤشر التقدّم الأيمن: ثلاث نقاط
-        for (int i = -1; i <= 1; i++) {
-            float ph = (float) (0.5 + 0.5 * Math.sin((s.dots * 6.28318) - i * 1.1));
-            float aDot = alpha * (0.30f + 0.55f * ph) * (1f - s.lock * 0.9f);
-            g.setColor(new Color(1f, 1f, 1f, clamp(aDot)));
-            float r = 1.7f * DENSITY;
-            g.fill(new Ellipse2D.Float(L.dotsU + i * 6.2f * DENSITY - r, L.glyphV - r, r * 2, r * 2));
-        }
 
         // نبضة النجاح
         if (s.pulse >= 0f) {
