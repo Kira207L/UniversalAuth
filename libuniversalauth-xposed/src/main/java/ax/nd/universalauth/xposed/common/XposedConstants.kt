@@ -1,6 +1,8 @@
 package ax.nd.universalauth.xposed.common
 
 object XposedConstants {
+    const val EXTRA_VERIFIED = "ax.nd.universalauth.verified"
+    const val EXTRA_SWIPE = "ax.nd.universalauth.swipe-confirmed"
     const val EXTRA_ISSUED = "ax.nd.universalauth.issued"
     const val EXTRA_USER = "ax.nd.universalauth.user"
     const val ACTION_UNLOCK_DEVICE = "ax.nd.universalauth.unlock-device"

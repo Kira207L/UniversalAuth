@@ -4,20 +4,34 @@
 
 ## التثبيت والتجربة
 
-1. حدّث وحدة UniversalAuth وFaceUnlock معًا إلى **1.12.0** من نفس البناء والتوقيع. اختر ملفًا واحدًا من حزم FaceUnlock. يمكن تثبيت كل ملف APK مباشرة. إلغاء تثبيت التطبيق يحذف بياناته المحلية.
+1. حدّث وحدة UniversalAuth وFaceUnlock معًا إلى **1.13.0** من نفس البناء والتوقيع. اختر ملفًا واحدًا من حزم FaceUnlock. يمكن تثبيت كل ملف APK مباشرة. إلغاء تثبيت التطبيق يحذف بياناته المحلية.
 2. فعّل الوحدة لـ SystemUI في LSPosed وأعد التشغيل. افتح الجهاز برمز القفل، ثم فعّل خدمة إمكانية الوصول الخاصة بـ FaceUnlock واسمح للتطبيق بالكاميرا. لا تحتاج الوحدة إلى إذن الكاميرا.
 3. أكّد قفل الجهاز وأمسك التابلت في وضعك المعتاد. ينشئ التطبيق مرجعًا أماميًا تلقائيًا ثم يسجّل أربع زوايا. حرّك رأسك قليلًا في أيٍّ من الاتجاهات الأربعة وثبّت الوضع لحظة. كل قوس أخضر يعني قبول لقطة. عند انتهاء المهلة، أعد المحاولة من نفس الشاشة. يبقى التسجيل القديم حتى اكتمال الحفظ المشفّر الجديد.
 4. جرّب «اختبار التعرّف» في الإعدادات. تظل مطابقة الهوية وفتح العينين وكشف التزييف والتحقق عبر عدة إطارات مطلوبة. **اشتراط الرمش متوقف افتراضيًا**. فعّله لإضافة حماية من الصور الثابتة. لا يتعلّم التطبيق عينات إضافية إلا مع الرمش وتفعيل التعلّم التكيّفي، ويتوقف التعلّم في مستوى الأمان الأقصى.
 5. اختر من محاولة إلى خمس محاولات ومن ٣ أو ٥ أو ٨ ثوانٍ للمحاولة. الافتراضي ثلاث محاولات وخمس ثوانٍ. غياب الوجه وحده لا يستهلك محاولة. عند بلوغ الحد يتوقف المسح حتى فتح الجهاز بالطريقة المعتادة.
-6. أوقف «الدخول مباشرة بعد التعرّف» لانتظار السحب على شاشة القفل. يحتاج هذا الوضع إلى دعم SystemUI للتحقق بالوجه. إذا تعذّر استخدامه يبقى القفل ولا يتحوّل التطبيق تلقائيًا إلى الدخول المباشر.
+6. أوقف «الدخول مباشرة بعد التعرّف» لو أردت التأكيد بالسحب. عند التعرّف تتوقف الكاميرا ويظهر شريط «تم التعرّف • اسحب لأعلى» أسفل الشاشة. **ابدأ السحب من الشريط نفسه خلال خمس ثوانٍ**. يظل الجهاز مقفلًا إلى أن تسحب. السحب من أي مكان آخر يخضع لواجهة الروم وقد يُظهر لوحة إدخال الرمز. إطفاء الشاشة أو انتهاء المهلة يلغي التأكيد.
+7. بعد كل إعادة تشغيل، افتح الجهاز أول مرة برمز النظام. يتوقف المسح أيضًا عند مرور ٤٥ دقيقة منذ آخر فتح مسجّل للجهاز إلى أن تفتحه بالطريقة المعتادة. تغيير الساعة أو إغلاق الخدمة لا يمدّد المهلة. إذا لم ترصد الخدمة أول فتح، فقد تحتاج إلى إدخال الرمز مرة إضافية.
 
 يتبع المؤشر موضع القطع في الشاشة. عند غياب القطع يعتمد على طراز الجهاز. في Tab A7 يفترض منتصف الحافة الطويلة اليمنى في الوضع الرأسي الطبيعي أو العلوية في الوضع الأفقي الطبيعي. إذا اختلفت بيانات الروم، اختر حافة العدسة كما تراها الآن وسيُحفظ الاختيار مع الدوران.
 
-## What 1.12 changes
+## ما تغيّر في 1.13
 
-CameraX binds the preview and analysis to one active scan. The analyzer takes the latest frame, respects row and pixel strides, and applies CameraX rotation once. If frames or the visible preview stall, the controller retries once before offering a manual retry. The recognition engine stays warm between scans. The geometry estimator processes a face-centred 256-pixel crop. The speed row includes camera start time and stops at the recognition decision, before the SystemUI response.
+- كان مسار السحب يقبل ردّ النظام حتى عندما تظل شاشة القفل مغلقة. الآن يستخدم التأكيد بالسحب نفس طلب الدخول المباشر، مع فحص جديد لحالة القفل وسياسة النظام وصلاحية الطلب. لا يصدر صوت النجاح ولا يتحرك القفل للفتح حتى يؤكد أندرويد زوال القفل.
+- قد يبقى وجهك مستقيمًا بينما الشاشة مثبتة على اتجاه آخر. يبدأ الكاشف بآخر اتجاه ناجح في الجلسة، ويجرّب اتجاهًا ثانيًا فقط إذا غاب الوجه أو بدا مائلًا بشدة. يختبر الاتجاهات الأربعة عبر الإطارات ويصحّح الميل داخل الصورة. تغيير الاتجاه يقطع سلسلة المطابقة السابقة. لا يعاد تدوير صورة مرفوضة للبحث عن درجة هوية أعلى.
+- أثناء استقرار التعريض، يحدّد المحرّك اتجاه الوجه ويتفادى بعض تحويلات الألوان المكلفة. تُجهّز مدخلات النموذج دفعة واحدة. يقيس صف السرعة الوقت من بدء تشغيل الكاميرا إلى قرار المطابقة، دون مهلة السحب أو استجابة النظام.
+- يرفض المحرّك تكرار نفس توقيت الالتقاط. يقارن كل إطار مقبول بالأول والسابق. إذا اقتربت درجة الهوية أو الحيوية من الحد الأدنى أثناء المطابقة بدون رمش، يطلب إطارًا إضافيًا حتى أربعة إطارات. عند غياب أي نموذج يتوقف التحقّق.
+- لا تكفي قراءة صفر من حسّاس الضوء لتشغيل الإضاءة. يتطلب المسار السريع قراءتين داكنتين متقاربتين من الكاميرا. في الحالات الأخرى يستخدم المحرّك وسيط ثلاث قراءات بعد استقرار التعريض، ويتحقق من سطوع الوجه عندما يتوفر.
+- يتقدم وسط القوس من الحافة أولًا ثم يتبعه الجانبان. عند الانكماش يرجع الجانبان أولًا. تُحسب الحركة بالزمن مع خطوات صغيرة بين الإطارات. يبقى معدل العرض الفعلي محدودًا بالشاشة.
 
-The neural live-score floor is at least 0.70 without a blink. This is an experimental operating point. It has no measured attack acceptance rate on the SM-T505N. Monocular landmark geometry is an estimate, and video replay, prints or masks can still succeed. Google documents [Pixel 8's biometric capabilities](https://blog.google/products/pixel/google-pixel-8-pro/). Android defines [biometric security measurement](https://source.android.com/docs/security/features/biometric/measure), including spoof testing and secure processing. This project has no Class 3 certification. For the orientation and frontal-eye limitations see [ML Kit face detection concepts](https://developers.google.com/ml-kit/vision/face-detection/face-detection-concepts).
+## ما الذي تعنيه Class 3؟
+
+تؤكد [Google لجهازي Pixel 8 وPixel 8 Pro](https://blog.google/products/pixel/google-pixel-8-pro/) حصول فتح القفل بالوجه على أعلى تصنيف أندرويد. لا يثبت هذا الإعلان استخدام تقدير العمق من بيانات Dual Pixel أو قياس النبض من الفيديو. لا يفترض التطبيق توافر أيٍّ منهما على التابلت.
+
+تتطلب [وثيقة توافق Android 16، الفقرة 7.3.10](https://source.android.com/docs/compatibility/16/android-16-cdd) حماية مسار الكاميرا من التلاعب وعزل المطابقة ودعمًا عتاديًا لمخزن المفاتيح. تفرّق [اختبارات أندرويد](https://source.android.com/docs/security/features/biometric/measure) بين القبول الخاطئ لشخص عشوائي وقبول هجمات التزييف. رقم ١ من ٥٠ ألفًا يخص الأول فقط. يتطلب التصنيف أيضًا قياس قبول هجمات العرض بأنواعها وفق بروتوكول اختبار محدد.
+
+يولّد Astra المفاتيح الجديدة داخل Android Keystore ويحتفظ بمفاتيح النسخ السابقة. تظل إطارات الكاميرا والمطابقة داخل عملية التطبيق، ويمكن لبرامج ذات صلاحيات مرتفعة التأثير فيها. لا يتحقق هنا [العزل المطلوب لفتح الوجه في أندرويد](https://source.android.com/docs/security/features/biometric/face-authentication). حدّ النموذج من دون رمش هو 0.70 على الأقل، وهو درجة تجريبية لا تعطي احتمالًا لنجاح هجوم. لا نملك قياسات مقاومة التزييف على SM-T505N أو اعتماد Class 3.
+
+للتفاصيل التقنية راجع [دوران إطارات CameraX](https://developer.android.com/media/camera/camerax/orientation-rotation) و[محاور الوجه وحدود تصنيف العينين في ML Kit](https://developers.google.com/ml-kit/vision/face-detection/face-detection-concepts).
 
 ## Building Astra
 
@@ -56,7 +70,9 @@ java -Djava.awt.headless=true -cp /tmp/astra-preview/classes MotionPreview | ffm
 
 - Check off-centre cutouts and all four rotations, small screens, large text, low light and interrupted enrollment. Cancelling re-enrollment should retain the previous templates.
 - In the diagnostic screen and on the lockscreen, test the enrolled user and a different consenting user. Verify rejection of still prints, screen photos and video replays. Stop using the module if any attack succeeds.
-- Test the selected failure limit, screen-off cancellation, reboot, lockdown and normal system unlock. Check both swipe and direct modes.
+- After a reboot, check that no scan starts until primary unlock. Repeat after 45 minutes since the last unlock, including a service restart. Check lockdown, the selected failure limit and normal system unlock.
+- In swipe mode, check expiry, a tap, a horizontal drag, screen-off and a swipe starting on the prompt. Only the last should request dismissal. Verify that no success feedback plays if SystemUI keeps the device locked. Repeat in direct mode.
+- Lock display rotation in each of the four orientations and rotate the tablet relative to the face. Check the diagnostic correction and acceptance separately. Also try a covered light sensor in a bright room, followed by a dark room.
 - Measure cold and warm end-to-end unlock times and false rejection rates on each device. JVM tests cannot validate camera behavior or presentation attack resistance.
 
 ## Credits

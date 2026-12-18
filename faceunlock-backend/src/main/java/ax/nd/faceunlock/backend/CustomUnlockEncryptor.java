@@ -1,14 +1,13 @@
 package ax.nd.faceunlock.backend;
 
 import android.security.keystore.KeyProperties;
-import android.security.keystore.KeyProtection;
+import android.security.keystore.KeyGenParameterSpec;
 import android.util.Log;
 
 import com.megvii.facepp.sdk.UnlockEncryptor;
 
 import java.io.ByteArrayOutputStream;
 import java.security.KeyStore;
-import java.security.SecureRandom;
 import java.util.Arrays;
 
 import javax.crypto.Cipher;
@@ -34,14 +33,16 @@ public class CustomUnlockEncryptor implements UnlockEncryptor {
                 Log.i(TAG, "key is already created");
                 return true;
             }
-            KeyGenerator instance2 = KeyGenerator.getInstance("AES");
-            instance2.init(new SecureRandom());
+            // Generate new template keys in AndroidKeyStore. Existing installations
+            // retain their original non-exportable alias and encrypted templates.
             int purposes = KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT;
-            instance.setEntry(SEED_ALIAS, new KeyStore.SecretKeyEntry(instance2.generateKey()),
-                    new KeyProtection.Builder(purposes)
-                            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                            .setUserAuthenticationRequired(false)
-                            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build());
+            KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, AKS_PROVIDER);
+            generator.init(new KeyGenParameterSpec.Builder(SEED_ALIAS, purposes)
+                    .setKeySize(256)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setRandomizedEncryptionRequired(true)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build());
+            generator.generateKey();
             Log.i(TAG, "create key successfully");
             return true;
         } catch (Exception e) {
@@ -68,7 +69,7 @@ public class CustomUnlockEncryptor implements UnlockEncryptor {
             }
             if (secretKey != null) {
                 Cipher instance2 = Cipher.getInstance("AES/GCM/NoPadding");
-                instance2.init(1, secretKey);
+                instance2.init(Cipher.ENCRYPT_MODE, secretKey);
                 byte[] doFinal = instance2.doFinal(bArr);
                 byte[] iv = instance2.getIV();
                 if (iv.length == PROFILE_KEY_IV_SIZE) {
@@ -102,7 +103,7 @@ public class CustomUnlockEncryptor implements UnlockEncryptor {
                 byte[] copyOfRange = Arrays.copyOfRange(bArr, 0, PROFILE_KEY_IV_SIZE);
                 byte[] copyOfRange2 = Arrays.copyOfRange(bArr, PROFILE_KEY_IV_SIZE, bArr.length);
                 Cipher instance2 = Cipher.getInstance("AES/GCM/NoPadding");
-                instance2.init(2, secretKey, new GCMParameterSpec(128, copyOfRange));
+                instance2.init(Cipher.DECRYPT_MODE, secretKey, new GCMParameterSpec(128, copyOfRange));
                 return instance2.doFinal(copyOfRange2);
             }
         } catch (Exception e) {

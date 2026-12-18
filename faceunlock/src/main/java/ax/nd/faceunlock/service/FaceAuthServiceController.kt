@@ -115,6 +115,7 @@ class FaceAuthServiceController(
         @Volatile private var binding = 0
         @Volatile private var previewReady = false
         private var prepared = false
+        private var lastCaptureNanos = -1L
         @Volatile private var finished = false
         private val timeout = Runnable {
             if (running) fail("انتهت المهلة", BiometricFaceConstants.FACE_ERROR_TIMEOUT)
@@ -138,6 +139,7 @@ class FaceAuthServiceController(
             FaceRuntime.worker.execute {
                 if (prepared) FaceRuntime.engine(app).endScan()
                 prepared = false
+                lastCaptureNanos = -1L
             }
             main.postDelayed({ if (running) bindCamera() }, 180)
         }
@@ -230,6 +232,10 @@ class FaceAuthServiceController(
                 }
                 prepared = true
             }
+            // Do not count one camera exposure twice, even on slow analysis threads.
+            val timestamp = frame.imageInfo.timestamp
+            if (timestamp <= lastCaptureNanos) return
+            lastCaptureNanos = timestamp
             val w = frame.width
             val h = frame.height
             val area = w * h

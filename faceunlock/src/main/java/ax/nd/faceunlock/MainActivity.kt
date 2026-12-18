@@ -371,7 +371,7 @@ class MainActivity : AppCompatActivity() {
 
         lockBehaviorGroup.addView(createSysToggleRow(
             title = "الدخول مباشرة بعد التعرّف",
-            subtitle = "عند إيقافه تبقى شاشة القفل بعد التعرّف حتى تسحب للأعلى",
+            subtitle = "عند إيقافه اسحب شريط التأكيد لأعلى خلال ٥ ثوانٍ بعد التعرّف",
             initialVal = sysPrefs.bypassKeyguard,
             onChanged = { sysPrefs.bypassKeyguard = it }
         ))
@@ -411,6 +411,9 @@ class MainActivity : AppCompatActivity() {
         })
         lockBehaviorGroup.addView(animRow)
         root.addView(lockBehaviorGroup)
+        root.addView(createSectionFootnote(
+            "حماية دائمة • بعد إعادة التشغيل افتح الجهاز برمز القفل أولًا. يتوقف التعرّف أيضًا بعد ٤٥ دقيقة من آخر فتح حتى تفتح الجهاز بالطريقة المعتادة."
+        ))
 
         root.addView(createSectionFootnote(
             "يحتاج الفتح إلى مطابقة الوجه وفحص الحيوية في عدة إطارات. قد تُخدع الكاميرا العادية بصورة أو فيديو، خصوصًا دون رمش. " +
@@ -742,8 +745,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun showSecurityPicker() {
         val labels = arrayOf(
-            "متوازن • إطاران متتاليان",
-            "صارم • 3 إطارات وعتبات أعلى",
+            "متوازن • إطاران أو ثلاثة حسب الثقة",
+            "صارم • ٣ إلى ٤ إطارات وعتبات أعلى",
             "أقصى • 4 إطارات متتالية بلا تعلّم تكيّفي"
         )
         val current = smartPrefs.getInt(SmartFaceEngine.KEY_SECURITY_LEVEL, SecurityProfile.LEVEL_BALANCED).coerceIn(0, 2)

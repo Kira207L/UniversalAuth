@@ -8,7 +8,7 @@ package ax.nd.faceunlock.overlay;
  * على الحواف الأربع بلا تكرار.
  *
  * الحبّة ملتصقة بالحافة وتبدأ {@link #BEZEL_OVERLAP_PX} خلف الإطار (قاعدة التصميم)،
- * وتنمو من حجم فتحة الكاميرا نفسها إلى الحجم الكامل بنابض (p من 0 إلى ~1، وقد يتجاوز 1 قليلاً بالارتداد).
+ * وتبقى نقاط الاتصال ثابتة بينما يتحرّك منتصف القوس وكتفاه بسرعتين مختلفتين.
  */
 public final class CapsuleGeometry {
 
@@ -25,6 +25,7 @@ public final class CapsuleGeometry {
 
     public static final class Layout {
         public float halfW;
+        public float spread;
         public float depth;
         public float radius;
         public float glyphU;
@@ -57,6 +58,10 @@ public final class CapsuleGeometry {
     }
 
     public static void layout(Layout o, float p, float holeLenPx, float holeDepthPx, float density) {
+        layout(o, p, smoothstep(.25f, 1f, p), holeLenPx, holeDepthPx, density);
+    }
+
+    public static void layout(Layout o, float p, float spread, float holeLenPx, float holeDepthPx, float density) {
         float dp = density;
         float holeHalf = Math.min(holeLenPx, MAX_HOLE_LEN_DP * dp) * .5f;
         boolean hole = holeLenPx > 0 && holeDepthPx > 0;
@@ -64,13 +69,17 @@ public final class CapsuleGeometry {
         // A hole in the panel and the lock sit side by side. A bezel camera needs no offset.
         float width = hole ? Math.max(88f * dp, holeHalf + 56f * dp) : 74f * dp;
         float height = hole ? Math.max(36f * dp, holeDepthPx + 2f * dp) : 32f * dp;
-        o.halfW = lerp(Math.max(8f * dp, holeHalf), width, (float) Math.sqrt(extension));
-        o.depth = lerp(1f, height, extension);
+        // Pin the attachment points. Only the curvature propagates toward them.
+        o.halfW = width;
+        o.spread = clamp01(spread);
+        o.depth = Math.max(.01f, height * extension);
         o.radius = o.depth * .5f;
         o.glyphU = hole ? holeHalf + 16f * dp : 0;
-        o.glyphV = Math.min(17f * dp, o.depth * .50f);
-        o.glyphR = GLYPH_R_DP * dp * (.48f + .52f * clamp01(p));
-        o.contentAlpha = smoothstep(.55f, .96f, p);
+        o.glyphV = Math.min(17f * dp, o.depth * .50f) +
+                dp * 1.6f * (extension - o.spread);
+        o.glyphR = GLYPH_R_DP * dp * (.78f + .22f * clamp01(p));
+        o.contentAlpha = smoothstep(.54f, .92f, p) *
+                smoothstep(hole ? .45f : .06f, hole ? .95f : .54f, o.spread);
         o.pillAlpha = p > 0 ? 1 : 0;
     }
 
@@ -78,8 +87,12 @@ public final class CapsuleGeometry {
     public static void pill(PathSink s, Layout o, float bezelPx) {
         float w = o.halfW, h = o.depth;
         s.moveTo(-w, -bezelPx);
-        s.cubicTo(-.60f*w, -bezelPx, -.69f*w, h, 0, h);
-        s.cubicTo(.69f*w, h, .60f*w, -bezelPx, w, -bezelPx);
+        // Horizontal end tangents remain flush with the glass. The centre can
+        // stretch into a narrow neck while the ends are still nearly flat.
+        float shoulder = w * lerp(.18f, .60f, o.spread);
+        float crown = w * lerp(.21f, .69f, o.spread);
+        s.cubicTo(-shoulder, -bezelPx, -crown, h, 0, h);
+        s.cubicTo(crown, h, shoulder, -bezelPx, w, -bezelPx);
         s.close();
     }
 

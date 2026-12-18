@@ -28,13 +28,15 @@ public class CapsuleGeometryTest {
     }
 
     @Test
-    public void growsFromTheCameraHole() {
+    public void archIsDrawnFromFixedBezelAnchors() {
         CapsuleGeometry.Layout l0 = new CapsuleGeometry.Layout();
         CapsuleGeometry.Layout l1 = new CapsuleGeometry.Layout();
         CapsuleGeometry.layout(l0, 0f, 14f * D, 36f * D, D);
         CapsuleGeometry.layout(l1, 1f, 14f * D, 36f * D, D);
-        assertTrue("starts about as wide as the hole", l0.halfW <= 14f * D);
-        assertTrue(l1.halfW > l0.halfW * 3f);
+        assertEquals(l0.halfW, l1.halfW, 0f);
+        assertTrue(l0.depth < 1f);
+        assertTrue(l1.depth >= 36f * D);
+        assertTrue(l0.spread < l1.spread);
         assertEquals(0.0, l0.contentAlpha, 1e-6);
     }
 

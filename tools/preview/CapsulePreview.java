@@ -40,6 +40,7 @@ public class CapsulePreview {
         float pulse = -1f;     // <0 بلا نبضة
         float sweep = Float.NaN; // موضع شريط المسح [-1..1] أو NaN
         float shake, stretch, breath, turn;
+        float spread = -1f;
     }
 
     static final float DENSITY = 3.0f;
@@ -65,12 +66,13 @@ public class CapsulePreview {
                 : new CapsuleGeometry.Anchor(edge, H / 2f, holeLen, holeDepth, true);
 
         CapsuleGeometry.Layout L = new CapsuleGeometry.Layout();
-        CapsuleGeometry.layout(L, s.p, a.holeLen, a.holeDepth, DENSITY);
+        float spread = s.spread < 0 ? CapsuleGeometry.smoothstep(.25f, 1f, s.p) : s.spread;
+        CapsuleGeometry.layout(L, s.p, spread, a.holeLen, a.holeDepth, DENSITY);
 
         float warp = (s.breath + s.stretch * .38f) * s.p;
         L.depth += warp * 28f * DENSITY;
         L.glyphV += warp * 14f * DENSITY;
-        L.halfW *= 1f - warp * .3f + .025f * s.shake;
+        L.spread = clamp(L.spread - warp * .33f + .025f * s.shake);
         AffineTransform screen = g.getTransform();
         // إحداثيات محلية -> الشاشة
         double theta;

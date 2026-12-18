@@ -36,7 +36,9 @@ public final class VerifySession {
     private int frameCount;
     private int goodStreak;
     private long lastGoodMs = -1L;
+    private float[] firstEmbedding;
     private float[] prevEmbedding;
+    private int requiredFrames;
     private float prevNoseRatio;
     private long continuousFailStartMs = -1L;
     private int rejectionCycleCount;
@@ -45,10 +47,7 @@ public final class VerifySession {
     public synchronized void begin(long nowMs) {
         startMs = -1L; // يُضبط عند وصول أول إطار فعلي (فتح الكاميرا قد يتأخر)
         frameCount = 0;
-        goodStreak = 0;
-        lastGoodMs = -1L;
-        prevEmbedding = null;
-        prevNoseRatio = 0f;
+        restartStreak();
         continuousFailStartMs = -1L;
         rejectionCycleCount = 0;
     }
@@ -76,6 +75,13 @@ public final class VerifySession {
      * @param noseRatio نسبة بروز الأنف الثلاثية الأبعاد في هذا الإطار
      */
     public synchronized Outcome onGoodFrame(long nowMs, float[] embedding, float noseRatio, SecurityProfile p) {
+        return onGoodFrame(nowMs, embedding, noseRatio, p, false);
+    }
+
+    public synchronized int requiredFrames() { return requiredFrames; }
+
+    public synchronized Outcome onGoodFrame(long nowMs, float[] embedding, float noseRatio,
+                                             SecurityProfile p, boolean borderline) {
         if (!isExposureSettled(nowMs)) {
             return Outcome.NEED_MORE; // إطارات الإحماء لا تُحتسب أبداً (ولا يمكن أن تُقبل)
         }
@@ -90,14 +96,15 @@ public final class VerifySession {
             restartStreak(); // فجوة طويلة: السلسلة السابقة لم تعد موثوقة
         }
 
+        int minimum = Math.min(4, p.requiredGoodFrames + (borderline ? 1 : 0));
         if (prevEmbedding == null) {
-            beginStreak(nowMs, embedding, noseRatio);
-            return p.requiredGoodFrames <= 1 ? Outcome.ACCEPT : Outcome.NEED_MORE;
+            beginStreak(nowMs, embedding, noseRatio, minimum);
+            return Outcome.NEED_MORE;
         }
 
         float sim = dot(embedding, prevEmbedding);
-        if (!(sim >= p.temporalMinSim)) {
-            beginStreak(nowMs, embedding, noseRatio); // تغيّر كبير بين الإطارين: ابدأ سلسلة جديدة
+        if (!(sim >= p.temporalMinSim && dot(embedding, firstEmbedding) >= p.temporalMinSim)) {
+            beginStreak(nowMs, embedding, noseRatio, minimum); // تغيّر كبير بين الإطارين: ابدأ سلسلة جديدة
             return Outcome.NEED_MORE;
         }
         if (sim > STATIC_SIM && Math.abs(noseRatio - prevNoseRatio) < STATIC_NOSE_DELTA) {
@@ -105,11 +112,12 @@ public final class VerifySession {
             return Outcome.REJECT_STATIC;
         }
 
+        requiredFrames = Math.max(requiredFrames, minimum);
         goodStreak++;
         prevEmbedding = embedding;
         prevNoseRatio = noseRatio;
         lastGoodMs = nowMs;
-        return goodStreak >= p.requiredGoodFrames ? Outcome.ACCEPT : Outcome.NEED_MORE;
+        return goodStreak >= requiredFrames ? Outcome.ACCEPT : Outcome.NEED_MORE;
     }
 
     /**
@@ -149,7 +157,9 @@ public final class VerifySession {
         return goodStreak;
     }
 
-    private void beginStreak(long nowMs, float[] embedding, float noseRatio) {
+    private void beginStreak(long nowMs, float[] embedding, float noseRatio, int minimum) {
+        firstEmbedding = embedding;
+        requiredFrames = minimum;
         goodStreak = 1;
         prevEmbedding = embedding;
         prevNoseRatio = noseRatio;
@@ -157,6 +167,8 @@ public final class VerifySession {
     }
 
     private void restartStreak() {
+        firstEmbedding = null;
+        requiredFrames = 0;
         goodStreak = 0;
         prevEmbedding = null;
         prevNoseRatio = 0f;

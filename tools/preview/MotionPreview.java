@@ -1,5 +1,6 @@
 import ax.nd.faceunlock.overlay.CapsuleGeometry;
 import ax.nd.faceunlock.overlay.Spring;
+import ax.nd.faceunlock.overlay.BezelMotion;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
@@ -9,19 +10,18 @@ import java.awt.image.DataBufferByte;
 public final class MotionPreview {
     public static void main(String[] args) throws Exception {
         for (boolean success : new boolean[]{true, false}) {
-            Spring enter = new Spring(.71f, .72f, 0);
-            Spring exit = new Spring(.56f, .92f, 0);
+            BezelMotion edge = new BezelMotion();
             Spring morph = new Spring(.41f, .85f, 0);
             Spring lift = new Spring(.26f, .66f, 0);
             Spring turn = new Spring(.47f, .77f, 0);
             Spring pulse = new Spring(.50f, 1, 0);
             Spring stretch = new Spring(.27f, .49f, 0);
             Spring shake = new Spring(.115f, .11f, 0);
-            Spring[] springs = {enter, exit, morph, lift, turn, pulse, stretch, shake};
+            Spring[] springs = {morph, lift, turn, pulse, stretch, shake};
             BufferedImage image = new BufferedImage(1080, 480, BufferedImage.TYPE_3BYTE_BGR);
             int retract = success ? 117 : 100;
             for (int i = 0; i < 162; ++i) {
-                if (i == 5) enter.setTarget(1);
+                if (i == 5) edge.show();
                 if (i == 62) {
                     morph.setTarget(1);
                     if (success) stretch.kick(-3);
@@ -35,14 +35,12 @@ public final class MotionPreview {
                     if (i == 73) { shake.kick(65); stretch.kick(-7); }
                     if (i == 78) lift.setTarget(0);
                 }
-                if (i == retract) {
-                    exit.snapTo(enter.get());
-                    exit.kick(enter.velocity());
-                    exit.setTarget(0);
-                }
+                if (i == retract) edge.retract();
+                edge.step(1f / 60);
                 for (Spring spring : springs) spring.step(1f / 60);
                 CapsulePreview.State s = new CapsulePreview.State();
-                s.p = i < retract ? enter.get() : exit.get();
+                s.p = edge.depth();
+                s.spread = edge.spread();
                 s.lock = CapsulePreview.clamp(morph.get());
                 s.inset = .02f + .12f * CapsuleGeometry.smoothstep(26, 48, i);
                 s.sweep = .8f * (float) Math.sin(i * Math.PI / 37.5);

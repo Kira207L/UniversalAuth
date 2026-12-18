@@ -15,10 +15,12 @@ import ax.nd.faceunlock.backend.core.CameraPixels
 import ax.nd.faceunlock.backend.core.ModelContract
 import ax.nd.faceunlock.backend.core.LiveCheck
 import ax.nd.faceunlock.backend.core.PoseCapture
+import ax.nd.faceunlock.backend.core.OrientationSearch
 import org.tensorflow.lite.DataType
 import ax.nd.faceunlock.backend.core.SecurityProfile
 import ax.nd.faceunlock.backend.core.SimilarityTransform
 import ax.nd.faceunlock.backend.core.TemplateCodec
+import ax.nd.faceunlock.backend.core.TensorPixels
 import ax.nd.faceunlock.backend.core.VerifySession
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
@@ -142,6 +144,7 @@ class SmartFaceEngine(context: Context) {
         @Volatile var diagSpoof: Float = -1f
         @Volatile var diagSpoofMin: Float = -1f
         @Volatile var diagStreak: Int = 0
+        @Volatile var diagRotation: Int = -1
         @Volatile var diagStage: String = ""
 
         const val KEY_REQUIRE_BLINK = "require_blink"
@@ -292,6 +295,7 @@ class SmartFaceEngine(context: Context) {
     private val alignPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val cropPaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
+    private val orientations = OrientationSearch()
     private val session = VerifySession()
     private var lastVerifyFrameMs = 0L
     @Volatile private var scanBeginMs = 0L
@@ -357,6 +361,8 @@ class SmartFaceEngine(context: Context) {
         session.begin(now)
         scanBeginMs = start
         lastVerifyFrameMs = 0L
+        orientations.reset()
+        diagRotation = -1
         diagStage = ""
         diagStreak = 0
         diagSharp = -1f
@@ -387,6 +393,8 @@ class SmartFaceEngine(context: Context) {
         resetEnrollProgress()
         argbCache.fill(0)
         skinPixels.fill(0)
+        synchronized(recLock) { faceInput.wipe() }
+        synchronized(spoofLock) { padInput.wipe() }
     }
 
     fun deleteAllTemplates() {
@@ -477,7 +485,7 @@ class SmartFaceEngine(context: Context) {
         }
         val yaw = detected.yaw
         val pitch = detected.pitch
-        if (abs(detected.roll) > 25f || abs(yaw) > 34f || abs(pitch) > 31f) {
+        if (abs(detected.roll) > 48f || abs(yaw) > 34f || abs(pitch) > 31f) {
             currentEnrollHint = "ارجع قليلاً نحو المنتصف"
             poseCapture.reset()
             return CODE_KEEP_STILL
@@ -515,7 +523,7 @@ class SmartFaceEngine(context: Context) {
             currentEnrollHint = "تعذّر تأكيد الحيوية. واجه ضوءًا ناعمًا وتجنّب الانعكاس"
             return CODE_KEEP_STILL
         }
-        val geometry = measureGeometry(detected.bitmap, box)
+        val geometry = measureGeometry(detected)
         if (geometry == null || !geometry.plausible) {
             currentEnrollHint = "قرّب الجهاز قليلًا حتى تتضح ملامحك"
             return CODE_KEEP_STILL
@@ -600,7 +608,7 @@ class SmartFaceEngine(context: Context) {
     }
 
     private fun passesPad(d: DetectedFrame): Boolean {
-        val crop = cropSquare(d.bitmap, d.scaledBox, SPOOF_CROP_SCALE, spoofInputSize)
+        val crop = cropSquare(d.bitmap, d.scaledBox, SPOOF_CROP_SCALE, spoofInputSize, roll = d.roll)
         return runAntiSpoofing(crop) >= SecurityProfile.forLevel(0).spoofReal
     }
 
@@ -650,7 +658,13 @@ class SmartFaceEngine(context: Context) {
         val requireBlink = prefs.getBoolean(KEY_REQUIRE_BLINK, false)
         val adaptiveLearning = requireBlink && prefs.getBoolean(KEY_ADAPTIVE, false)
 
-        val detected = detectFastNV21(nv21, width, height, rotation)
+        val warming = !requireBlink && !session.isExposureSettled(now)
+        val detected = detectFastNV21(nv21, width, height, rotation, warming)
+        if (warming) {
+            notifyStats(meanLuma, -1f)
+            diagStage = "ضبط التعريض واتجاه الوجه"
+            return CODE_KEEP_STILL
+        }
         if (detected == null) {
             live.reset()
             session.onNoFace(now)
@@ -676,7 +690,7 @@ class SmartFaceEngine(context: Context) {
             diagStage = "اقترب قليلاً حتى تتضح العينان"
             return CODE_TOO_SMALL
         }
-        if (abs(detected.pitch) > OPTIMAL_MAX_HEAD_ANGLE || abs(detected.yaw) > OPTIMAL_MAX_HEAD_ANGLE || abs(detected.roll) > OPTIMAL_MAX_HEAD_ANGLE) {
+        if (abs(detected.pitch) > OPTIMAL_MAX_HEAD_ANGLE || abs(detected.yaw) > OPTIMAL_MAX_HEAD_ANGLE || abs(detected.roll) > 48f) {
             notifyStats(meanLuma, -1f)
             session.onInconclusive()
             diagStage = "الرأس مائل"
@@ -697,11 +711,6 @@ class SmartFaceEngine(context: Context) {
         }
         notifyStats(meanLuma, skin.luma)
 
-        // إحماء التعريض: إطارات الجلسة الأولى لا يُحكم عليها ولا يمكن قبولها (لكنها لا تُجمَّد أبداً)
-        if (!requireBlink && !session.isExposureSettled(now)) {
-            diagStage = "إحماء الكاميرا"
-            return CODE_KEEP_STILL
-        }
         // إطار معتم/محترق جداً: غير حاسم (تتكفل الإضاءة الليلية بالمعتم)، ولا يُعدّ رفضاً
         if (skin.luma < 20f || skin.luma > 245f) {
             session.onInconclusive()
@@ -752,9 +761,9 @@ class SmartFaceEngine(context: Context) {
 
         // الطبقتان 3 و4: العمق ثلاثي الأبعاد ومكافحة التزييف العصبي بالتوازي، بمهلة إجمالية
         val deadline = SystemClock.elapsedRealtime() + (if (warmedUp) 450L else 1800L)
-        val meshFuture: Future<FaceGeometry?> = aiExecutor.submit(Callable<FaceGeometry?> { measureGeometry(detected.bitmap, detected.scaledBox) })
+        val meshFuture: Future<FaceGeometry?> = aiExecutor.submit(Callable<FaceGeometry?> { measureGeometry(detected) })
         val spoofFuture = aiExecutor.submit(Callable<Float> {
-            runAntiSpoofing(cropSquare(detected.bitmap, detected.scaledBox, SPOOF_CROP_SCALE, spoofInputSize))
+            runAntiSpoofing(cropSquare(detected.bitmap, detected.scaledBox, SPOOF_CROP_SCALE, spoofInputSize, roll = detected.roll))
         })
         val depth3D = awaitResult(meshFuture, deadline)
         val realScore = awaitResult(spoofFuture, deadline) ?: -1f
@@ -784,10 +793,14 @@ class SmartFaceEngine(context: Context) {
         }
 
         // الطبقة 5: سلسلة إطارات حيّة متسقة زمنياً
-        val outcome = session.onGoodFrame(now, embedding, depth3D.nosePlaneRatio, profile)
+        // Close calls require another independently checked exposure. Never
+        // relax either threshold or replace a failed model result with motion.
+        val borderline = !requireBlink && (realScore < profile.padThreshold(false) + .08f ||
+                match.combined < profile.matchCombined + .025f)
+        val outcome = session.onGoodFrame(now, embedding, depth3D.nosePlaneRatio, profile, borderline)
         if (outcome == VerifySession.Outcome.NEED_MORE) {
             diagStreak = session.goodStreak()
-            diagStage = "إطار ${session.goodStreak()}/${profile.requiredGoodFrames}"
+            diagStage = "إطار ${session.goodStreak()}/${session.requiredFrames()}"
             return CODE_KEEP_STILL
         }
         if (outcome == VerifySession.Outcome.REJECT_STATIC) {
@@ -795,6 +808,7 @@ class SmartFaceEngine(context: Context) {
         }
 
         // نجاح مؤكد
+        diagStreak = session.goodStreak()
         diagStage = "نجاح"
         session.onAccepted()
         recordUnlockTime(SystemClock.elapsedRealtime())
@@ -891,10 +905,10 @@ class SmartFaceEngine(context: Context) {
         val plausible: Boolean
     )
 
-    private fun measureGeometry(source: Bitmap, bounds: Rect): FaceGeometry? {
+    private fun measureGeometry(d: DetectedFrame): FaceGeometry? {
         // ML Kit mesh expects a selfie-sized face. Transform the detection into the same crop.
         val box = Rect()
-        val bitmap = cropSquare(source, bounds, 1.58f, 256, box)
+        val bitmap = cropSquare(d.bitmap, d.scaledBox, 1.58f, 256, box, d.roll)
         val timeout = if (warmedUp) 380L else 1500L
         val meshes = runCatching {
             Tasks.await(meshDetector.process(InputImage.fromBitmap(bitmap, 0)), timeout, TimeUnit.MILLISECONDS)
@@ -1019,11 +1033,34 @@ class SmartFaceEngine(context: Context) {
         val allFacesCount: Int
     )
 
-    private fun detectFastNV21(nv21: ByteArray, width: Int, height: Int, requestedRotation: Int): DetectedFrame? {
-        val rot = requestedRotation
-        val inputImage = InputImage.fromByteArray(nv21, width, height, rot, InputImage.IMAGE_FORMAT_NV21)
-        val faces = Tasks.await(faceDetector.process(inputImage), if (warmedUp) 500L else 2000L, TimeUnit.MILLISECONDS)
-        val primaryFace = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() } ?: return null
+    private fun detectFastNV21(nv21: ByteArray, width: Int, height: Int, requestedRotation: Int, locateOnly: Boolean = false): DetectedFrame? {
+        fun locate(angle: Int): List<Face> {
+            val input = InputImage.fromByteArray(nv21, width, height, angle, InputImage.IMAGE_FORMAT_NV21)
+            return Tasks.await(faceDetector.process(input), if (warmedUp) 500L else 2000L, TimeUnit.MILLISECONDS)
+        }
+        var rot = orientations.first(requestedRotation)
+        var faces = locate(rot)
+        // Only a missing or sideways detection warrants another probe. Never shop
+        // for a better score after a mismatch, multiple faces or a failed PAD check.
+        val roll = faces.singleOrNull()?.headEulerAngleZ ?: 0f
+        if (faces.isEmpty() || (faces.size == 1 && abs(roll) > 48f)) {
+            rot = orientations.alternate(rot, roll)
+            faces = locate(rot)
+        }
+        if (faces.isEmpty() || (faces.size == 1 && !(abs(faces.first().headEulerAngleZ) <= 48f))) {
+            orientations.miss()
+            return null
+        }
+        if (faces.size == 1) {
+            if (orientations.found(rot)) {
+                live.reset()
+                session.onInconclusive()
+                poseCapture.reset()
+            }
+            diagRotation = (rot - requestedRotation + 360) % 360
+        }
+        if (locateOnly) return null
+        val primaryFace = faces.first()
         val step = if (primaryFace.boundingBox.width() >= 224) 2 else 1
         val pixels = (width / step) * (height / step)
         if (argbCache.size < pixels) argbCache = IntArray(pixels)
@@ -1085,7 +1122,7 @@ class SmartFaceEngine(context: Context) {
     }
 
     /** قصّ مربع حول مركز الصندوق بمعامل scale، مرسوماً مباشرة في target×target. */
-    private fun cropSquare(source: Bitmap, box: Rect, scale: Float, target: Int, mapped: Rect? = null): Bitmap {
+    private fun cropSquare(source: Bitmap, box: Rect, scale: Float, target: Int, mapped: Rect? = null, roll: Float = 0f): Bitmap {
         // Keep real context around the face. Black padding can dominate the PAD input.
         val side = min(min(source.width, source.height).toFloat(), max(box.width(), box.height()) * scale)
         val left = (box.exactCenterX() - side * .5f).coerceIn(0f, source.width - side)
@@ -1094,10 +1131,21 @@ class SmartFaceEngine(context: Context) {
         m.postTranslate(-left, -top)
         val s = target / max(1f, side)
         m.postScale(s, s)
+        // Roll about the face centre. Mirror edge samples outside the image,
+        // avoiding artificial black wedges in the liveness crop.
+        val tilted = abs(roll) >= 12f
+        if (tilted) m.postRotate(roll, (box.exactCenterX() - left) * s, (box.exactCenterY() - top) * s)
         mapped?.set(((box.left-left)*s).toInt(), ((box.top-top)*s).toInt(),
             ((box.right-left)*s).toInt(), ((box.bottom-top)*s).toInt())
         val out = Bitmap.createBitmap(target, target, Bitmap.Config.ARGB_8888)
-        Canvas(out).drawBitmap(source, m, cropPaint)
+        if (tilted) {
+            val mirror = android.graphics.Shader.TileMode.MIRROR
+            val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+            paint.shader = android.graphics.BitmapShader(source, mirror, mirror).apply { setLocalMatrix(m) }
+            Canvas(out).drawPaint(paint)
+        } else {
+            Canvas(out).drawBitmap(source, m, cropPaint)
+        }
         return out
     }
 
@@ -1142,6 +1190,15 @@ class SmartFaceEngine(context: Context) {
     private class Input(val side: Int) {
         val buffer: ByteBuffer = ByteBuffer.allocateDirect(12 * side * side).order(ByteOrder.nativeOrder())
         val pixels = IntArray(side * side)
+        val values = FloatArray(3 * pixels.size)
+        val floats = buffer.asFloatBuffer()
+
+        fun wipe() {
+            pixels.fill(0)
+            values.fill(0f)
+            floats.rewind()
+            floats.put(values)
+        }
     }
     private val padInput by lazy { Input(spoofInputSize) }
     private val faceInput by lazy { Input(recInputSize) }
@@ -1154,40 +1211,10 @@ class SmartFaceEngine(context: Context) {
         val pixels = scratch.pixels
         bitmap.getPixels(pixels, 0, size, 0, 0, size, size)
 
-        if (nchw) {
-            for (c in 0 until 3) {
-                for (p in pixels) buffer.putFloat(channelValue(p, c, mode))
-            }
-        } else {
-            for (p in pixels) {
-                buffer.putFloat(channelValue(p, 0, mode))
-                buffer.putFloat(channelValue(p, 1, mode))
-                buffer.putFloat(channelValue(p, 2, mode))
-            }
-        }
-        buffer.rewind()
+        TensorPixels.pack(pixels, scratch.values, mode == 2, nchw)
+        scratch.floats.rewind()
+        scratch.floats.put(scratch.values)
         return buffer
-    }
-
-    /** c: ترتيب القناة في الإخراج (0..2). mode 2 => RGB مطبَّع، غير ذلك => BGR خام. */
-    private fun channelValue(p: Int, c: Int, mode: Int): Float {
-        val r = ((p shr 16) and 0xFF).toFloat()
-        val g = ((p shr 8) and 0xFF).toFloat()
-        val b = (p and 0xFF).toFloat()
-        return if (mode == 2) {
-            val v = when (c) {
-                0 -> r
-                1 -> g
-                else -> b
-            }
-            (v - 127.5f) / 128.0f
-        } else {
-            when (c) {
-                0 -> b
-                1 -> g
-                else -> r
-            }
-        }
     }
 
     private fun l2Normalize(vec: FloatArray): FloatArray {
@@ -1211,11 +1238,7 @@ class SmartFaceEngine(context: Context) {
                     list.map { TemplateCodec.Entry(it.poseId, it.noseRatio, it.embedding) },
                     stats
                 )
-                var encrypted: ByteArray? = enc.encrypt(raw)
-                if (encrypted == null || encrypted.isEmpty()) {
-                    // محاولة ثانية بمُشفِّر جديد (يُنشئ مفتاح Keystore إن لم يكن موجوداً)
-                    encrypted = CustomUnlockEncryptor().encrypt(raw)
-                }
+                val encrypted = try { enc.encrypt(raw) } finally { raw.fill(0) }
                 if (encrypted == null || encrypted.isEmpty()) {
                     Log.e(TAG, "encryption unavailable: refusing to store templates in plaintext")
                     false
@@ -1261,7 +1284,7 @@ class SmartFaceEngine(context: Context) {
                     templates = emptyList()
                     return
                 }
-                val decoded = TemplateCodec.decode(raw)
+                val decoded = try { TemplateCodec.decode(raw) } finally { raw.fill(0) }
                 if (recognizerInterpreter != null && decoded.entries[0].embedding.size != recOutputSize) {
                     Log.e(TAG, "templates dim != model dim: re-enrollment required")
                     templates = emptyList()

@@ -64,8 +64,7 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     private val density = resources.displayMetrics.density
 
     // ── النوابض (كلها مُطبَّعة 0..1) ──
-    private val appearIn = Spring(0.71f, 0.72f, 0f)   // ظهور بارتداد خفيف (~4%)
-    private val appearOut = Spring(0.56f, .92f, 0f)   // اختفاء حرج بلا ارتداد: يعود سلساً إلى الكاميرا
+    private val edgeMotion = BezelMotion()
     private val engage = Spring(0.28f, 1.0f, 0f)      // تشديد أقواس الوجه عند اكتشافه
     private val lockMorph = Spring(0.41f, 0.85f, 0f)   // وجه → قفل
     private val lift = Spring(0.26f, 0.66f, 0f)       // رفع ذراع القفل (ارتداد "نقرة" الإغلاق)
@@ -156,8 +155,8 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             if (!running) return
-            val dt = if (lastFrameNanos == 0L) 1f / 60f
-            else ((frameTimeNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+            val dt = if (lastFrameNanos == 0L) 0f
+            else ((frameTimeNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.064f)
             lastFrameNanos = frameTimeNanos
 
             stepAll(dt)
@@ -197,7 +196,7 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
             finishCallback = null
             phase = Phase.SCANNING
         }
-        if (capsuleEnabled) appearIn.setTarget(1f)
+        if (capsuleEnabled) edgeMotion.show()
         ensureRunning()
     }
 
@@ -282,10 +281,7 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
         retracting = true
         phase = Phase.RETRACT
         retractStartClock = clock
-        appearOut.snapTo(appearIn.get())
-        appearOut.kick(appearIn.velocity())
-        appearOut.setTarget(0f)
-        appearIn.snapTo(0f)
+        edgeMotion.retract()
         fill.setTarget(0f)
         engage.setTarget(0f)
         finishCallback = onFinished
@@ -324,8 +320,7 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
             if (events[index].at <= clock) events.removeAt(index).action() else index++
         }
 
-        appearIn.step(dt)
-        appearOut.step(dt)
+        edgeMotion.step(dt)
         engage.step(dt)
         lockMorph.step(dt)
         lift.step(dt)
@@ -355,7 +350,7 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     private fun takeFinishIfDone(): (() -> Unit)? {
         if (!retracting) return null
         val cb = finishCallback ?: return null
-        val settled = appearOut.get() < 0.02f && fill.get() < 0.02f
+        val settled = edgeMotion.hidden() && fill.get() < 0.02f
         val timedOut = (clock - retractStartClock) > 0.9f
         if (settled || timedOut) {
             finishCallback = null
@@ -364,7 +359,6 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
         return null
     }
 
-    private fun appearValue(): Float = if (retracting) appearOut.get() else appearIn.get()
 
     // ───────────────────────── الإحداثيات والقطع ─────────────────────────
 
@@ -442,15 +436,15 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
             if (insets != null) updateCutouts(insets) else recomputeAnchor()
         }
         val a = anchor ?: return
-        val p = appearValue()
+        val p = edgeMotion.depth()
         if (p <= 0.002f) return
 
         val breath = sin(clock * 3.9f) * .012f + sin(clock * 6.3f) * .006f
         val deformation = (breath + stretch.get() * .38f - glide.get() * .05f) * p
-        CapsuleGeometry.layout(geo, p, a.holeLen, a.holeDepth, density)
+        CapsuleGeometry.layout(geo, p, edgeMotion.spread(), a.holeLen, a.holeDepth, density)
         geo.depth += deformation * 28f * density
         geo.glyphV += deformation * 14f * density
-        geo.halfW *= 1f - deformation * .3f + .025f * shake.get()
+        geo.spread = (geo.spread - deformation * .33f + .025f * shake.get()).coerceIn(0f, 1f)
 
         canvas.save()
         val theta: Float

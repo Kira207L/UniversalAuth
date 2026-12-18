@@ -54,12 +54,36 @@ public class AmbientLightDeciderTest {
     }
 
     @Test
-    public void darkRoomLatchesOnSensorEvenBeforeCamera() {
+    public void coveredSensorDoesNotFlashInBrightRoom() {
         AmbientLightDecider d = new AmbientLightDecider(true);
         d.begin(0);
-        d.onLux(12, 0.4f);
-        assertTrue(d.update(12));
-        assertEquals(80, run(d, WARMUP_DARK, 18, -1, 100, 40, 4000, 1.2f, 80));
+        d.onLux(12, 0f);
+        assertFalse(d.update(12));
+        assertEquals(-1, run(d, WARMUP_BRIGHT, 110, -1, 60, 10, 1000, 0, 0));
+        assertEquals(-1, run(d, WARMUP_DARK, 18, 95, 60, 10, 1000, 0, 0));
+    }
+
+    @Test public void darkRoomConfirmedByTwoDistinctFrames() {
+        AmbientLightDecider d = new AmbientLightDecider(true);
+        d.begin(0);
+        d.onLux(10, 1);
+        d.onCameraFrame(20, 18, -1);
+        assertFalse(d.update(20));
+        d.onCameraFrame(20, 18, -1);
+        assertFalse(d.update(70));
+        d.onCameraFrame(80, 19, -1);
+        assertTrue(d.update(80));
+    }
+
+    @Test public void initialDarkLuxCanBeCorrectedBySensor() {
+        AmbientLightDecider d = new AmbientLightDecider(true);
+        d.begin(0);
+        d.onLux(5, 0);
+        d.onCameraFrame(10, 16, -1);
+        assertFalse(d.update(10));
+        d.onLux(20, 120);
+        d.onCameraFrame(65, 16, -1);
+        assertFalse(d.update(65));
     }
 
     @Test

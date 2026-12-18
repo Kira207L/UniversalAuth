@@ -17,6 +17,7 @@ import java.lang.reflect.Method;
 import java.util.Objects;
 
 import ax.nd.universalauth.xposed.common.XposedConstants;
+import ax.nd.universalauth.xposed.common.UnlockPolicy;
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -35,7 +36,7 @@ public class Module implements IXposedHookLoadPackage {
     private static final String KEYGUARD_UPDATE_MONITOR_LAST_MODE = "ax.nd.universalauth.last-mode";
 
     private static final int SHADE_LOCKED = 2;
-    private static final long INACTIVITY_PIN_TIMEOUT_MS = 45L * 60L * 1000L; // 45 دقيقة
+    private static final long INACTIVITY_PIN_TIMEOUT_MS = UnlockPolicy.MAX_IDLE_MS; // 45 دقيقة
 
     private Method isUserInLockdownMethod;
 
@@ -192,9 +193,6 @@ public class Module implements IXposedHookLoadPackage {
         Context context = (Context) XposedHelpers.getObjectField(statusBar, "mContext");
         Object kum = XposedHelpers.getObjectField(statusBar, "mKeyguardUpdateMonitor");
 
-        // Swipe mode only needs KeyguardUpdateMonitor. Resolve the optional
-        // immediate-dismiss implementation lazily on ROMs that expose it.
-
         android.app.KeyguardManager keyguard = context.getSystemService(android.app.KeyguardManager.class);
         android.os.PowerManager power = context.getSystemService(android.os.PowerManager.class);
         context.registerReceiver(new android.content.BroadcastReceiver() {
@@ -210,18 +208,21 @@ public class Module implements IXposedHookLoadPackage {
                 int user = Util.INSTANCE.getCurrentUser();
                 long issued = intent.getLongExtra(XposedConstants.EXTRA_ISSUED, -1L);
                 long now = SystemClock.elapsedRealtime();
-                if (issued <= lastIssued || issued > now || now - issued > 1500L
+                long verified = intent.getLongExtra(XposedConstants.EXTRA_VERIFIED, -1L);
+                boolean swipe = intent.getBooleanExtra(XposedConstants.EXTRA_SWIPE, false);
+                if (!UnlockPolicy.fresh(verified, issued, now, lastIssued, swipe)
+                        || !intent.getBooleanExtra(EXTRA_BYPASS_KEYGUARD, false)
+                        || !context.getSystemService(android.os.UserManager.class).isUserUnlocked()
+                        || !keyguard.isDeviceSecure()
                         || intent.getIntExtra(XposedConstants.EXTRA_USER, -1) != user
                         || !power.isInteractive() || !keyguard.isDeviceLocked() || !keyguard.isKeyguardLocked()
                         || isTimedOutRequirePin() || isUserInLockdown(kum)) return false;
                 Object allowed = XposedHelpers.callMethod(kum, "isUnlockingWithBiometricAllowed", false);
                 if (!Boolean.TRUE.equals(allowed)) return false;
                 lastIssued = issued;
-                if (intent.getBooleanExtra(EXTRA_BYPASS_KEYGUARD, true)) {
-                    hookStatusBarBiometricUnlock(classLoader, statusBar, statusBarClass).unlock(intent);
-                } else {
-                    XposedHelpers.callMethod(kum, "onFaceAuthenticated", user, false);
-                }
+                // Swipe mode submits only after the local, short-lived confirmation.
+                // Calling onFaceAuthenticated alone never guarantees dismissal on newer ROMs.
+                hookStatusBarBiometricUnlock(classLoader, statusBar, statusBarClass).unlock(intent);
             } catch (Throwable error) {
                 XposedBridge.log(error);
                 return false;
@@ -262,4 +263,4 @@ public class Module implements IXposedHookLoadPackage {
             }
         };
     }
-            }
+}

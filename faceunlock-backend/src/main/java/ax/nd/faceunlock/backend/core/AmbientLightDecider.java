@@ -1,10 +1,9 @@
 package ax.nd.faceunlock.backend.core;
 
-/** Dark-room lux is actionable immediately. A short camera median filters auto-exposure
- * transients on devices without an ambient sensor. Reset on every wake. */
+/** Lux alone can be stale or come from a covered bezel. Fast activation
+ * requires two consistent exposures. Other cases use a settled three-frame median. */
 public final class AmbientLightDecider {
 
-    public static final int SETTLE_FRAMES = 0;
     public static final long SETTLE_MS = 45L;
     public static final int SAMPLES_REQUIRED = 3;
 
@@ -25,7 +24,9 @@ public final class AmbientLightDecider {
 
     private long beginMs = -1L;
     private long firstFrameMs = -1L;
-    private int frameIndex;
+    private float previous = -1f;
+    private long lastFrameMs = -1L;
+    private long previousFrameMs = -1L;
     private final float[] ring = new float[SAMPLES_REQUIRED];
     private int ringCount;
     private int ringPos;
@@ -46,7 +47,8 @@ public final class AmbientLightDecider {
     public synchronized void begin(long nowMs) {
         beginMs = nowMs;
         firstFrameMs = -1L;
-        frameIndex = 0;
+        previous = -1f;
+        previousFrameMs = lastFrameMs = -1L;
         ringCount = 0;
         ringPos = 0;
         lastSettledMs = -1L;
@@ -60,7 +62,7 @@ public final class AmbientLightDecider {
     }
 
     public synchronized void onLux(long nowMs, float luxValue) {
-        if (luxValue < 0f || Float.isNaN(luxValue)) return;
+        if (!hasSensor || nowMs < beginMs || luxValue < 0f || !Float.isFinite(luxValue)) return;
         lux = luxValue;
         luxSeen = true;
     }
@@ -71,11 +73,14 @@ public final class AmbientLightDecider {
      */
     public synchronized void onCameraFrame(long nowMs, float meanLuma, float faceLuma) {
         if (!Float.isFinite(meanLuma) || meanLuma < 0 || meanLuma > 255) return;
+        if (nowMs < beginMs || nowMs <= lastFrameMs) return;
+        previous = latest;
+        previousFrameMs = lastFrameMs;
         latest = meanLuma;
+        lastFrameMs = nowMs;
         if (firstFrameMs < 0L) firstFrameMs = nowMs;
-        frameIndex++;
         if (faceLuma >= 0f) lastFaceLuma = faceLuma;
-        boolean settled = frameIndex > SETTLE_FRAMES && (nowMs - firstFrameMs) >= SETTLE_MS;
+        boolean settled = nowMs - firstFrameMs >= SETTLE_MS;
         if (settled) {
             ring[ringPos] = meanLuma;
             ringPos = (ringPos + 1) % SAMPLES_REQUIRED;
@@ -88,10 +93,15 @@ public final class AmbientLightDecider {
     public synchronized boolean update(long nowMs) {
         if (latched) return true;
 
-        if (hasSensor && luxSeen && lux <= 2f && lastFaceLuma < FACE_LUMA_BRIGHT
-                && (latest < 0 || (latest >= COVERED_LUMA && latest < FACE_LUMA_BRIGHT))) {
+        if (nowMs < lastFrameMs || (lastFrameMs >= 0 && nowMs - lastFrameMs > STALE_MS))
+            return hold("stale-frames");
+        if (luxSeen && lux <= 2f && lastFaceLuma < 60f &&
+                previousFrameMs >= 0 && lastFrameMs - previousFrameMs <= 350 &&
+                lastFrameMs - firstFrameMs >= SETTLE_MS &&
+                previous >= 12 && latest >= 12 && latest < 34 && previous < 34 &&
+                Math.abs(latest - previous) <= 4f) {
             latched = true;
-            reason = "sensor-dark";
+            reason = "confirmed-dark";
             return true;
         }
         if (ringCount < SAMPLES_REQUIRED) {
@@ -102,7 +112,7 @@ public final class AmbientLightDecider {
         }
 
         float m = median();
-        if (m < COVERED_LUMA) {
+        if (m < COVERED_LUMA || latest < COVERED_LUMA) {
             return hold("camera-covered");
         }
         if (lastFaceLuma >= FACE_LUMA_BRIGHT) {
@@ -135,8 +145,8 @@ public final class AmbientLightDecider {
             return hold("camera-bright");
         }
 
-        if (darkSinceMs < 0L) darkSinceMs = nowMs;
-        if ((nowMs - darkSinceMs) >= DARK_HOLD_MS) {
+        if (darkSinceMs < 0L) darkSinceMs = lastSettledMs;
+        if ((lastSettledMs - darkSinceMs) >= DARK_HOLD_MS) {
             latched = true;
             reason = "dark-latched";
             return true;

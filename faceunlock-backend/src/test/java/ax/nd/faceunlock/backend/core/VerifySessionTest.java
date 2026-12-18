@@ -196,6 +196,35 @@ public class VerifySessionTest {
         assertTrue("maximum (" + n + ") must need more frames than balanced (" + bal + ")", n > bal);
     }
 
+    @Test public void borderlineEvidenceRequiresOneMoreCheckedExposure() {
+        VerifySession s = new VerifySession();
+        SecurityProfile p = SecurityProfile.forLevel(0);
+        s.begin(0);
+        s.onFrame(0);
+        s.onFrame(150);
+        assertEquals(VerifySession.Outcome.NEED_MORE, s.onGoodFrame(150, base(), .045f, p, true));
+        s.onFrame(260);
+        assertEquals(VerifySession.Outcome.NEED_MORE, s.onGoodFrame(260, near(base(), 1, .01f), .042f, p));
+        assertEquals(3, s.requiredFrames());
+        s.onFrame(350);
+        assertEquals(VerifySession.Outcome.ACCEPT, s.onGoodFrame(350, near(base(), 2, .01f), .04f, p));
+    }
+
+    @Test public void identityCannotDriftOverConsecutiveFrames() {
+        VerifySession s = new VerifySession();
+        SecurityProfile p = SecurityProfile.forLevel(1);
+        s.begin(0);
+        s.onFrame(0);
+        for (int i = 0; i < 3; i++) {
+            double a = Math.toRadians(30 * i);
+            float[] identity = {(float)Math.cos(a), (float)Math.sin(a)};
+            s.onFrame(200 + i * 50);
+            assertEquals(VerifySession.Outcome.NEED_MORE,
+                    s.onGoodFrame(200 + i * 50, identity, .05f, p));
+        }
+        assertEquals(1, s.goodStreak());
+    }
+
     @Test
     public void profilesNeverDropBelowBalanced() {
         SecurityProfile bal = SecurityProfile.forLevel(SecurityProfile.LEVEL_BALANCED);

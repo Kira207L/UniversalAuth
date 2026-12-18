@@ -163,6 +163,9 @@ class FaceAuthActivity : AppCompatActivity(), FaceAuthServiceCallbacks {
 
         val sb = StringBuilder()
         sb.append("المرحلة: ").append(if (SmartFaceEngine.diagStage.isEmpty()) "—" else SmartFaceEngine.diagStage).append('\n')
+        if (SmartFaceEngine.diagRotation >= 0) {
+            sb.append("تصحيح اتجاه الصورة  ").append(SmartFaceEngine.diagRotation).append("°\n")
+        }
         sb.append("نسيج الجلد: ").append(v(SmartFaceEngine.diagSharp)).append(" / ").append(v(SmartFaceEngine.diagSharpMin)).append(mark(SmartFaceEngine.diagSharp, SmartFaceEngine.diagSharpMin)).append('\n')
         sb.append("تباين اللون: ").append(v(SmartFaceEngine.diagChroma)).append(" / ").append(v(SmartFaceEngine.diagChromaMin)).append(mark(SmartFaceEngine.diagChroma, SmartFaceEngine.diagChromaMin)).append('\n')
         sb.append("المطابقة: ").append(v(SmartFaceEngine.diagMatch)).append(" / ").append(v(SmartFaceEngine.diagMatchMin)).append(mark(SmartFaceEngine.diagMatch, SmartFaceEngine.diagMatchMin)).append('\n')
