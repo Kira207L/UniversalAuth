@@ -19,18 +19,18 @@ public final class MotionPreview {
             Spring shake = new Spring(.115f, .11f, 0);
             Spring[] springs = {morph, lift, turn, pulse, stretch, shake};
             BufferedImage image = new BufferedImage(1080, 480, BufferedImage.TYPE_3BYTE_BGR);
-            int retract = success ? 117 : 100;
+            int retract = 100;
             for (int i = 0; i < 162; ++i) {
                 if (i == 5) edge.show();
                 if (i == 62) {
                     morph.setTarget(1);
-                    if (success) stretch.kick(-3);
+                    if (success) stretch.kick(-2);
                     else lift.setTarget(.10f);
                 }
                 if (success) {
-                    if (i == 75) { lift.setTarget(.41f); stretch.kick(6); }
-                    if (i == 81) { turn.setTarget(1); pulse.setTarget(1); }
-                    if (i == 96) { lift.setTarget(.26f); stretch.kick(-3); }
+                    if (i == 72) { lift.setTarget(.41f); stretch.kick(5); }
+                    if (i == 77) { turn.setTarget(1); pulse.setTarget(1); }
+                    if (i == 88) { lift.setTarget(.26f); stretch.kick(-2); }
                 } else {
                     if (i == 73) { shake.kick(65); stretch.kick(-7); }
                     if (i == 78) lift.setTarget(0);

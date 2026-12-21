@@ -12,8 +12,8 @@ configure ([project(':faceunlock')]) {
     afterEvaluate {
         android {
             defaultConfig {
-                versionCode 1013000
-                versionName "1.13.0"
+                versionCode 1014000
+                versionName "1.14.0"
             }
         }
     }
@@ -23,8 +23,8 @@ configure ([project(':universalauth-xposed')]) {
     afterEvaluate {
         android {
             defaultConfig {
-                versionCode 1013000
-                versionName "1.13.0"
+                versionCode 1014000
+                versionName "1.14.0"
             }
         }
     }

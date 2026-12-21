@@ -81,6 +81,7 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     private var capsuleEnabled = true
     private var edgeMode = "auto"
     private var surfaceRotation = 0
+    private var compactEdge = -1
     private var cutoutRects: Array<IntArray> = emptyArray()
     private var anchor: CapsuleGeometry.Anchor? = null
     private var fillStrength = 0.9f
@@ -152,14 +153,22 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     // ── حلقة الإطارات ──
     private var running = false
     private var lastFrameNanos = 0L
+    var largestGapNanos = 0L
+        private set
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             if (!running) return
-            val dt = if (lastFrameNanos == 0L) 0f
-            else ((frameTimeNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.064f)
+            // Avoid a frozen first frame and a large jump if the first camera bind
+            // briefly blocks main. Integrate delayed events in display-sized steps.
+            if (lastFrameNanos != 0L) largestGapNanos = maxOf(largestGapNanos, frameTimeNanos - lastFrameNanos)
+            var elapsed = if (lastFrameNanos == 0L) 1f / 120f
+            else ((frameTimeNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, .048f)
             lastFrameNanos = frameTimeNanos
-
-            stepAll(dt)
+            while (elapsed > 0f) {
+                val dt = minOf(elapsed, 1f / 120f)
+                stepAll(dt)
+                elapsed -= dt
+            }
             invalidate()
 
             val cb = takeFinishIfDone()
@@ -182,12 +191,14 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     // ───────────────────────── واجهة الاستخدام ─────────────────────────
 
     /** @param edgeMode auto | top | right | bottom | left */
-    fun configure(edgeMode: String, capsuleEnabled: Boolean, surfaceRotation: Int, fillStrength: Float) {
+    fun configure(edgeMode: String, capsuleEnabled: Boolean, surfaceRotation: Int, fillStrength: Float, compactEdge: Int = -1) {
+        this.compactEdge = compactEdge
         this.edgeMode = edgeMode
         this.capsuleEnabled = capsuleEnabled
         this.surfaceRotation = surfaceRotation
         this.fillStrength = fillStrength.coerceIn(0.5f, 1f)
         recomputeAnchor()
+        invalidate()
     }
 
     fun show() {
@@ -238,6 +249,16 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
         ensureRunning()
     }
 
+    // Form the closed lock while waiting for the system or a swipe.
+    // Only playSuccess, after confirmed dismissal, can open the shackle.
+    fun prepareLock() {
+        if (phase != Phase.SCANNING || !capsuleEnabled || retracting) return
+        engage.setTarget(0f)
+        lockMorph.setTarget(1f)
+        stretch.kick(-2f)
+        ensureRunning()
+    }
+
     /** نجاح: يتحول الوجه إلى قفل يُفتح بنبضة، ثم تعود الكبسولة إلى الكاميرا وتُستدعى onFinished. */
     fun playSuccess(onFinished: () -> Unit) {
         if (phase == Phase.SUCCESS || phase == Phase.RETRACT) return
@@ -252,26 +273,22 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
             ensureRunning()
             return
         }
-        // Let a fast recognition finish expanding before drawing the lock.
-        val lead = maxOf(0f, .35f - clock)
+        val lead = maxOf(0f, .19f - clock, (1f - lockMorph.get()) * .10f)
         fill.setTarget(0f)
+        lockMorph.setTarget(1f)
         schedule(lead) {
-            lockMorph.setTarget(1f)
-            stretch.kick(-3f)
-        }
-        schedule(lead + .21f) {
             lift.setTarget(.41f)
-            stretch.kick(6f)
+            stretch.kick(5f)
         }
-        schedule(lead + .32f) {
+        schedule(lead + .075f) {
             swing.setTarget(1f)
             pulse.setTarget(1f)
         }
-        schedule(lead + .56f) {
+        schedule(lead + .26f) {
             lift.setTarget(.26f)
-            stretch.kick(-3f)
+            stretch.kick(-2f)
         }
-        schedule(lead + .91f) { retract(onFinished) }
+        schedule(lead + .46f) { retract(onFinished) }
         ensureRunning()
     }
 
@@ -379,6 +396,7 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     }
 
     private fun updateCutouts(insets: WindowInsets) {
+        if (compactEdge >= 0) return
         val rects = insets.displayCutout?.boundingRects
         cutoutRects = if (rects == null) emptyArray() else Array(rects.size) { i ->
             val r = rects[i]
@@ -390,6 +408,10 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        if (w <= 0 || h <= 0 || compactEdge >= 0) {
+            recomputeAnchor()
+            return
+        }
         val maxDim = maxOf(w, h).toFloat()
         fillPaint.shader = RadialGradient(
             w * 0.5f, h * 0.42f, maxDim * 0.78f,
@@ -407,7 +429,10 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
             anchor = null
             return
         }
-        surfaceRotation = display?.rotation ?: surfaceRotation
+        if (compactEdge >= 0) {
+            anchor = CapsuleGeometry.centered(compactEdge, w, h)
+            return
+        }
         val natural = CapsuleGeometry.naturalEdge(android.os.Build.MODEL, android.os.Build.DEVICE, w, h, surfaceRotation)
         val edge = CapsuleGeometry.rotatedEdge(CapsuleGeometry.parseEdge(edgeMode, natural), surfaceRotation)
         val cutout = CapsuleGeometry.fromCutouts(cutoutRects, w, h)
@@ -431,10 +456,6 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     }
 
     private fun drawCapsule(canvas: Canvas) {
-        if (display?.rotation != surfaceRotation) {
-            val insets = rootWindowInsets
-            if (insets != null) updateCutouts(insets) else recomputeAnchor()
-        }
         val a = anchor ?: return
         val p = edgeMotion.depth()
         if (p <= 0.002f) return

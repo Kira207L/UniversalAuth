@@ -12,6 +12,7 @@ import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import ax.nd.faceunlock.backend.core.CameraPixels
+import ax.nd.faceunlock.backend.core.PresentationChecks
 import ax.nd.faceunlock.backend.core.ModelContract
 import ax.nd.faceunlock.backend.core.LiveCheck
 import ax.nd.faceunlock.backend.core.PoseCapture
@@ -94,6 +95,7 @@ class SmartFaceEngine(context: Context) {
         const val KEY_STAT_COUNT = "stat_unlock_count"
 
         // العمق ثلاثي الأبعاد (لم تُخفَّف: نفس العتبات المعايَرة سابقاً)
+        private val PLANE_INDICES = intArrayOf(1, 234, 454, 10, 152)
         private const val MIN_3D_NOSE_PLANE_RATIO = 0.026f
         private const val MIN_3D_VERTICAL_CURVE_RATIO = 0.014f
         private const val MIN_3D_EYE_SOCKET_RATIO = 0.010f
@@ -141,6 +143,8 @@ class SmartFaceEngine(context: Context) {
         @Volatile var diagMatch: Float = -1f
         @Volatile var diagMatchMin: Float = -1f
         @Volatile var diagDepth: Float = -1f
+        @Volatile var diagRelief: Float = -1f
+        @Volatile var diagPattern: Int = -1
         @Volatile var diagSpoof: Float = -1f
         @Volatile var diagSpoofMin: Float = -1f
         @Volatile var diagStreak: Int = 0
@@ -368,6 +372,8 @@ class SmartFaceEngine(context: Context) {
         diagSharp = -1f
         diagChroma = -1f
         diagDepth = -1f
+        diagRelief = -1f
+        diagPattern = -1
         diagMatch = -1f
         diagSpoof = -1f
         resetEnrollProgress()
@@ -519,7 +525,7 @@ class SmartFaceEngine(context: Context) {
             currentEnrollHint = "ثبّت الجهاز وتأكد من إضاءة وجهك بوضوح"
             return CODE_KEEP_STILL
         }
-        if (!passesPad(detected)) {
+        if (quality.repeatingChroma || !passesPad(detected)) {
             currentEnrollHint = "تعذّر تأكيد الحيوية. واجه ضوءًا ناعمًا وتجنّب الانعكاس"
             return CODE_KEEP_STILL
         }
@@ -591,9 +597,9 @@ class SmartFaceEngine(context: Context) {
      * التحقق من إطار كاميرا. يُرجع CODE_SUCCESS فقط عند اكتمال سلسلة الإطارات الحيّة المتسقة
      * (عدد الإطارات حسب مستوى الأمان) بعد اجتياز كل الطبقات. أي مهلة أو خطأ => لا فتح (فشل مغلق).
      */
-    fun verifyFrame(nv21: ByteArray, width: Int, height: Int, rotation: Int): Int {
+    fun verifyFrame(nv21: ByteArray, width: Int, height: Int, rotation: Int, active: () -> Boolean): Int {
         try {
-            return verifyFrameInternal(nv21, width, height, rotation)
+            return verifyFrameInternal(nv21, width, height, rotation, active)
         } catch (e: Exception) {
             live.reset()
             session.onInconclusive()
@@ -626,7 +632,8 @@ class SmartFaceEngine(context: Context) {
         return code
     }
 
-    private fun verifyFrameInternal(nv21: ByteArray, width: Int, height: Int, rotation: Int): Int {
+    private fun verifyFrameInternal(nv21: ByteArray, width: Int, height: Int, rotation: Int, active: () -> Boolean): Int {
+        if (!active()) return CODE_KEEP_STILL
         val now = SystemClock.elapsedRealtime()
         if (lastVerifyFrameMs != 0L && now - lastVerifyFrameMs > SESSION_GAP_MS) {
             // احتياط: لو لم يصل onScanStart (تغيّرت الحالة)، فجوة طويلة بلا إطارات تعني مسحاً جديداً
@@ -659,7 +666,8 @@ class SmartFaceEngine(context: Context) {
         val adaptiveLearning = requireBlink && prefs.getBoolean(KEY_ADAPTIVE, false)
 
         val warming = !requireBlink && !session.isExposureSettled(now)
-        val detected = detectFastNV21(nv21, width, height, rotation, warming)
+        val detected = detectFastNV21(nv21, width, height, rotation, warming, active)
+        if (!active()) return CODE_KEEP_STILL
         if (warming) {
             notifyStats(meanLuma, -1f)
             diagStage = "ضبط التعريض واتجاه الوجه"
@@ -719,6 +727,10 @@ class SmartFaceEngine(context: Context) {
         }
 
         // الطبقة 1: نسيج الجلد (معايَر نسبياً بكاميرا هذا الجهاز)
+        diagPattern = if (skin.repeatingChroma) 1 else 0
+        if (skin.repeatingChroma) {
+            return reject(now, CODE_SPOOF_WARNING, "نمط لوني متكرر على الخدّين")
+        }
         val cal = calibration
         val sharpMin = calibratedMin(cal[0], ABS_MIN_SKIN_SHARPNESS, FLOOR_SKIN_SHARPNESS)
         val chromaMin = calibratedMin(cal[1], ABS_MIN_CHROMA_STD, FLOOR_CHROMA_STD)
@@ -730,6 +742,7 @@ class SmartFaceEngine(context: Context) {
             return reject(now, CODE_SPOOF_WARNING, "نسيج الجلد")
         }
 
+        if (!active()) return CODE_KEEP_STILL
         // الطبقة 2: مطابقة الهوية (سريعة، قبل الطبقات الثقيلة)
         val embedding = extractEmbedding(aligned)
         if (embedding == null) {
@@ -760,6 +773,7 @@ class SmartFaceEngine(context: Context) {
         feedbackListener?.onScanningState(faceDetected = true, confidence = 0.85f)
 
         // الطبقتان 3 و4: العمق ثلاثي الأبعاد ومكافحة التزييف العصبي بالتوازي، بمهلة إجمالية
+        if (!active()) return CODE_KEEP_STILL
         val deadline = SystemClock.elapsedRealtime() + (if (warmedUp) 450L else 1800L)
         val meshFuture: Future<FaceGeometry?> = aiExecutor.submit(Callable<FaceGeometry?> { measureGeometry(detected) })
         val spoofFuture = aiExecutor.submit(Callable<Float> {
@@ -767,6 +781,7 @@ class SmartFaceEngine(context: Context) {
         })
         val depth3D = awaitResult(meshFuture, deadline)
         val realScore = awaitResult(spoofFuture, deadline) ?: -1f
+        if (!active()) return CODE_KEEP_STILL
 
         // العمق: فشل مغلق (مهلة/فشل => لا فتح، وليس رفضاً مرئياً)
         if (depth3D == null) {
@@ -775,7 +790,8 @@ class SmartFaceEngine(context: Context) {
             return CODE_KEEP_STILL
         }
         diagDepth = depth3D.nosePlaneRatio
-        if (!depth3D.plausible) {
+        diagRelief = depth3D.relief
+        if (!depth3D.plausible || !PresentationChecks.compatible(depth3D.nosePlaneRatio, match.noseRatio)) {
             return reject(now, CODE_SPOOF_WARNING, "هندسة الوجه")
         }
 
@@ -862,18 +878,22 @@ class SmartFaceEngine(context: Context) {
         }
     }
 
-    private class MatchResult(val combined: Float, val max: Float)
+    private class MatchResult(val combined: Float, val max: Float, val noseRatio: Float)
 
     private fun matchScore(emb: FloatArray, targetPose: Int, list: List<FaceTemplate>): MatchResult {
         var maxScore = -1f
         var poseBest = 0f
         var originalBest = 0f
+        var originalRatio = Float.NaN
         var first = -1f
         var second = -1f
         for (t in list) {
             val s = dot(emb, t.embedding)
             if (s > maxScore) maxScore = s
-            if (t.poseId < 10) originalBest = max(originalBest, s)
+            if (t.poseId < 10 && s > originalBest) {
+                originalBest = s
+                originalRatio = t.noseRatio
+            }
             val base = t.poseId % 10
             if ((base == targetPose || base == 4) && s > poseBest) poseBest = s
             if (s > first) {
@@ -885,7 +905,7 @@ class SmartFaceEngine(context: Context) {
         }
         val top2 = if (second < 0f) 0f else (first + second) * 0.5f
         val combined = maxScore * 0.35f + poseBest * 0.30f + top2 * 0.35f
-        return MatchResult(combined, originalBest)
+        return MatchResult(combined, originalBest, originalRatio)
     }
 
     private fun inferPoseBucket(yaw: Float, pitch: Float): Int {
@@ -901,7 +921,7 @@ class SmartFaceEngine(context: Context) {
 
     class FaceGeometry(
         val nosePlaneRatio: Float,
-        val verticalCurveRatio: Float,
+        val relief: Float,
         val plausible: Boolean
     )
 
@@ -935,16 +955,24 @@ class SmartFaceEngine(context: Context) {
 
         val eyeSocketRatio = (((leftEyeZ + rightEyeZ) * 0.5f) - noseTipZ) / faceWidth
 
-        val plausible = horizontalRatio >= MIN_3D_NOSE_PLANE_RATIO &&
+        val plane = FloatArray(15)
+        for (i in PLANE_INDICES.indices) {
+            val point = pts[PLANE_INDICES[i]].position
+            plane[3 * i] = point.x
+            plane[3 * i + 1] = point.y
+            plane[3 * i + 2] = point.z
+        }
+        val relief = PresentationChecks.relief(plane)
+        val plausible = relief in .018f..0.65f && horizontalRatio >= MIN_3D_NOSE_PLANE_RATIO &&
                 verticalRatio >= MIN_3D_VERTICAL_CURVE_RATIO &&
                 eyeSocketRatio >= MIN_3D_EYE_SOCKET_RATIO
 
-        return FaceGeometry(horizontalRatio, verticalRatio, plausible)
+        return FaceGeometry(horizontalRatio, relief, plausible)
     }
 
     // ───────────────────────── نسيج الجلد والإضاءة ─────────────────────────
 
-    private class SkinStats(val sharpness: Float, val chroma: Float, val luma: Float)
+    private class SkinStats(val sharpness: Float, val chroma: Float, val luma: Float, val repeatingChroma: Boolean)
 
     private val skinPixels by lazy { IntArray(recInputSize * recInputSize) }
 
@@ -996,7 +1024,8 @@ class SmartFaceEngine(context: Context) {
         val cbVar = max(0.0, (cbSqSum / count) - (cbSum / count).pow(2))
         val crVar = max(0.0, (crSqSum / count) - (crSum / count).pow(2))
         val chromaStd = sqrt((cbVar + crVar) * 0.5).toFloat()
-        return SkinStats(sharpness, chromaStd, (lumaSum / count).toFloat())
+        return SkinStats(sharpness, chromaStd, (lumaSum / count).toFloat(),
+            PresentationChecks.repeatingChroma(pixels, w))
     }
 
     private fun updateSceneLuma(nv21: ByteArray, width: Int, height: Int): Float {
@@ -1033,19 +1062,22 @@ class SmartFaceEngine(context: Context) {
         val allFacesCount: Int
     )
 
-    private fun detectFastNV21(nv21: ByteArray, width: Int, height: Int, requestedRotation: Int, locateOnly: Boolean = false): DetectedFrame? {
+    private fun detectFastNV21(nv21: ByteArray, width: Int, height: Int, requestedRotation: Int,
+                               locateOnly: Boolean = false, active: () -> Boolean = { true }): DetectedFrame? {
         fun locate(angle: Int): List<Face> {
             val input = InputImage.fromByteArray(nv21, width, height, angle, InputImage.IMAGE_FORMAT_NV21)
             return Tasks.await(faceDetector.process(input), if (warmedUp) 500L else 2000L, TimeUnit.MILLISECONDS)
         }
         var rot = orientations.first(requestedRotation)
         var faces = locate(rot)
+        if (!active()) return null
         // Only a missing or sideways detection warrants another probe. Never shop
         // for a better score after a mismatch, multiple faces or a failed PAD check.
         val roll = faces.singleOrNull()?.headEulerAngleZ ?: 0f
         if (faces.isEmpty() || (faces.size == 1 && abs(roll) > 48f)) {
             rot = orientations.alternate(rot, roll)
             faces = locate(rot)
+            if (!active()) return null
         }
         if (faces.isEmpty() || (faces.size == 1 && !(abs(faces.first().headEulerAngleZ) <= 48f))) {
             orientations.miss()

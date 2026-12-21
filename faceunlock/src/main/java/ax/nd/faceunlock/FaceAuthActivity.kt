@@ -170,6 +170,12 @@ class FaceAuthActivity : AppCompatActivity(), FaceAuthServiceCallbacks {
         sb.append("تباين اللون: ").append(v(SmartFaceEngine.diagChroma)).append(" / ").append(v(SmartFaceEngine.diagChromaMin)).append(mark(SmartFaceEngine.diagChroma, SmartFaceEngine.diagChromaMin)).append('\n')
         sb.append("المطابقة: ").append(v(SmartFaceEngine.diagMatch)).append(" / ").append(v(SmartFaceEngine.diagMatchMin)).append(mark(SmartFaceEngine.diagMatch, SmartFaceEngine.diagMatchMin)).append('\n')
         sb.append("هندسة الوجه التقديرية: ").append(v(SmartFaceEngine.diagDepth)).append('\n')
+        sb.append("بروز الأنف عن مستوى الوجه التقديري  ").append(v(SmartFaceEngine.diagRelief)).append('\n')
+        sb.append("نمط لوني متكرر على الخدين  ").append(when (SmartFaceEngine.diagPattern) {
+            1 -> "مرصود"
+            0 -> "غير مرصود"
+            else -> "—"
+        }).append('\n')
         sb.append("مكافحة التزييف: ").append(v(SmartFaceEngine.diagSpoof)).append(" / ").append(v(SmartFaceEngine.diagSpoofMin)).append(mark(SmartFaceEngine.diagSpoof, SmartFaceEngine.diagSpoofMin)).append('\n')
         sb.append("الإطارات الحيّة المتتالية: ").append(SmartFaceEngine.diagStreak)
         metricsView.text = sb.toString()
@@ -177,7 +183,7 @@ class FaceAuthActivity : AppCompatActivity(), FaceAuthServiceCallbacks {
 
     // FaceAuthService قد يستدعي هذه الدوال من خيوط الكاميرا/العمل (مثل cancel() عند onStop)،
     // لذا ننتقل دائماً إلى خيط الواجهة قبل لمس العناصر.
-    override fun onAuthed() {
+    override fun onAuthed(verifiedAt: Long) {
         runOnUiThread {
             finished = true
             val seconds = (SystemClock.elapsedRealtime() - startElapsed) / 1000.0

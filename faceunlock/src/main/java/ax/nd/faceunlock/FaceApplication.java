@@ -1,11 +1,7 @@
 package ax.nd.faceunlock;
 
 import android.app.Application;
-import android.content.BroadcastReceiver;
 import android.content.ComponentName;
-import android.content.Context;
-import android.content.Intent;
-import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.util.Log;
 
@@ -19,18 +15,6 @@ import ax.nd.faceunlock.util.Util;
 public class FaceApplication extends Application {
     private static final String TAG = FaceApplication.class.getSimpleName();
     public static FaceApplication mApp;
-    private final BroadcastReceiver mReceiver = new BroadcastReceiver() {
-        @Override
-        public void onReceive(Context context, Intent intent) {
-            String action = intent.getAction();
-            if (Util.DEBUG) {
-                Log.d(FaceApplication.TAG, "mReceiver Received intent with action = " + action);
-            }
-            if (intent.getAction().equals(Intent.ACTION_USER_PRESENT)) {
-                NotificationUtils.checkAndShowNotification(context);
-            }
-        }
-    };
     private Prefs prefs;
 
     public static FaceApplication getApp() {
@@ -49,10 +33,8 @@ public class FaceApplication extends Application {
         super.onCreate();
         mApp = this;
         migrateLegacyFaceData();
-        IntentFilter intentFilter = new IntentFilter();
-        intentFilter.addAction(Intent.ACTION_USER_PRESENT);
-        intentFilter.setPriority(IntentFilter.SYSTEM_HIGH_PRIORITY);
-        registerReceiver(mReceiver, intentFilter);
+        // Remove the old setup reminder on update. Never post notifications on unlock.
+        NotificationUtils.cancelNotification(this);
         getPackageManager().setComponentEnabledSetting(new ComponentName(this, SetupFaceIntroActivity.class),
                 PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
                 PackageManager.DONT_KILL_APP);

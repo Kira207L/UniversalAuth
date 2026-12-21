@@ -10,8 +10,16 @@ public final class UnlockPolicy {
 
     public static boolean canScan(boolean secure, boolean unlockedSinceBoot, int boot, int savedBoot,
                                   long lastPresent, long now) {
-        return secure && unlockedSinceBoot && boot >= 0 && boot == savedBoot
-                && lastPresent > 0 && lastPresent <= now && now - lastPresent < MAX_IDLE_MS;
+        return canScan(secure, unlockedSinceBoot, boot, savedBoot, lastPresent, now, true);
+    }
+
+    public static boolean canScan(boolean secure, boolean unlockedSinceBoot, int boot, int savedBoot,
+                                  long lastPresent, long now, boolean requireObservedUnlock) {
+        if (!secure || !unlockedSinceBoot || boot < 0 || now < 0) return false;
+        // When Android has unlocked this user but the service missed USER_PRESENT,
+        // even the opt-out may only use time since boot, never a previous boot's clock.
+        if (boot != savedBoot) return !requireObservedUnlock && now < MAX_IDLE_MS;
+        return lastPresent > 0 && lastPresent <= now && now - lastPresent < MAX_IDLE_MS;
     }
 
     public static boolean fresh(long verified, long issued, long now, long lastIssued, boolean swipe) {

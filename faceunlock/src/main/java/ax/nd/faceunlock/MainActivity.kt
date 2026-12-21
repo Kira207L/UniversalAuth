@@ -285,7 +285,13 @@ class MainActivity : AppCompatActivity() {
         })
         securityGroup.addView(createHairlineDivider())
         perfValueText = TextView(themedCtx)
-        securityGroup.addView(createValueRow("زمن التعرّف", perfValueText, showChevron = false) { })
+        securityGroup.addView(createValueRow("زمن التعرّف", perfValueText) {
+            AlertDialog.Builder(themedCtx)
+                .setTitle("تفاصيل آخر إيقاظ")
+                .setMessage(ax.nd.faceunlock.service.WakeReport.describe())
+                .setPositiveButton("حسنًا", null)
+                .show()
+        })
         root.addView(securityGroup)
 
         root.addView(createSectionLabel("الانتباه والتفاعل الحي"))
@@ -371,9 +377,17 @@ class MainActivity : AppCompatActivity() {
 
         lockBehaviorGroup.addView(createSysToggleRow(
             title = "الدخول مباشرة بعد التعرّف",
-            subtitle = "عند إيقافه اسحب شريط التأكيد لأعلى خلال ٥ ثوانٍ بعد التعرّف",
+            subtitle = "عند إيقافه تظل شاشة القفل ظاهرة. اسحب السهم أسفل الشاشة لأعلى خلال ٥ ثوانٍ لإتمام الفتح",
             initialVal = sysPrefs.bypassKeyguard,
             onChanged = { sysPrefs.bypassKeyguard = it }
+        ))
+        lockBehaviorGroup.addView(createHairlineDivider())
+
+        lockBehaviorGroup.addView(createSysToggleRow(
+            title = "طلب رمز القفل بعد إعادة التشغيل",
+            subtitle = "أوقف المسح حتى يرصد التطبيق أول فتح بعد التشغيل. إيقاف الخيار يبقي متطلبات أندرويد سارية",
+            initialVal = sysPrefs.requireFirstUnlock,
+            onChanged = { sysPrefs.requireFirstUnlock = it }
         ))
         lockBehaviorGroup.addView(createHairlineDivider())
 
@@ -412,7 +426,7 @@ class MainActivity : AppCompatActivity() {
         lockBehaviorGroup.addView(animRow)
         root.addView(lockBehaviorGroup)
         root.addView(createSectionFootnote(
-            "حماية دائمة • بعد إعادة التشغيل افتح الجهاز برمز القفل أولًا. يتوقف التعرّف أيضًا بعد ٤٥ دقيقة من آخر فتح حتى تفتح الجهاز بالطريقة المعتادة."
+            "يتوقف التعرّف بعد ٤٥ دقيقة من آخر فتح حتى تفتح الجهاز بالطريقة المعتادة."
         ))
 
         root.addView(createSectionFootnote(

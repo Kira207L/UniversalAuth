@@ -26,9 +26,10 @@ import ax.nd.faceunlock.util.Util
 import java.util.concurrent.Executors
 
 interface FaceAuthServiceCallbacks {
-    fun onAuthed()
+    fun onAuthed(verifiedAt: Long)
     fun onError(errId: Int, message: String)
     fun onEnrollmentFrame() {}
+    fun onFirstFrame(at: Long) {}
 }
 
 /** One engine on a serial worker. Camera ownership and callbacks change only on main. */
@@ -116,6 +117,7 @@ class FaceAuthServiceController(
         @Volatile private var previewReady = false
         private var prepared = false
         private var lastCaptureNanos = -1L
+        @Volatile private var reportedFrame = false
         @Volatile private var finished = false
         private val timeout = Runnable {
             if (running) fail("انتهت المهلة", BiometricFaceConstants.FACE_ERROR_TIMEOUT)
@@ -126,8 +128,11 @@ class FaceAuthServiceController(
                 val now = SystemClock.elapsedRealtime()
                 val ready = preview == null || preview.previewStreamState.value == PreviewView.StreamState.STREAMING
                 if (ready) waitingSince = now
-                if (now - lastFrame >= 2200 || now - waitingSince >= 2200) retryOrFail()
-                else main.postDelayed(this, 400)
+                // A stuck camera on rapid relock should be retried within even
+                // the three-second budget. Do not restart a slow running model.
+                val stalled = if (preview == null && !reportedFrame) 1050L else 2200L
+                if (now - lastFrame >= stalled || now - waitingSince >= 2200) retryOrFail()
+                else main.postDelayed(this, 300)
             }
         }
 
@@ -201,7 +206,7 @@ class FaceAuthServiceController(
             }
             try {
                 provider!!.bindToLifecycle(this, CameraSelector.DEFAULT_FRONT_CAMERA, *uses.toTypedArray())
-                main.postDelayed(watchdog, 1800)
+                main.postDelayed(watchdog, if (preview == null) 1080 else 1800)
             } catch (e: Exception) {
                 Log.w("FaceScan", "Binding failed", e)
                 retryOrFail()
@@ -209,6 +214,11 @@ class FaceAuthServiceController(
         }
 
         private fun process(frame: ImageProxy, id: Int) {
+            if (!reportedFrame) {
+                reportedFrame = true
+                val at = SystemClock.elapsedRealtime()
+                main.post { if (running && id == binding) cb.onFirstFrame(at) }
+            }
             val engine = FaceRuntime.engine(app)
             if (!prepared) {
                 if (!engine.isOperational() || (preview == null && !engine.hasEnrolledFace())) {
@@ -248,15 +258,16 @@ class FaceAuthServiceController(
             val rotation = frame.imageInfo.rotationDegrees
             val result = if (preview != null) {
                 engine.enrollFrame(pixels, w, h, rotation) { running && id == binding }
-            } else engine.verifyFrame(pixels, w, h, rotation)
+            } else engine.verifyFrame(pixels, w, h, rotation) { running && binding == id }
             if (id != binding || !running) return
             if (result == SmartFaceEngine.CODE_SUCCESS) {
+                val verifiedAt = SystemClock.elapsedRealtime()
                 finished = true
                 if (preview != null) Util.setFaceUnlockAvailable(app)
                 main.post {
-                    if (running) {
+                    if (running && id == binding) {
                         stop()
-                        cb.onAuthed()
+                        cb.onAuthed(verifiedAt)
                     }
                 }
             } else if (preview != null && SmartFaceEngine.currentEnrollError) {
@@ -278,8 +289,10 @@ class FaceAuthServiceController(
             main.removeCallbacks(watchdog)
             preview?.previewStreamState?.removeObservers(this)
             previewReady = false
-            analysis?.clearAnalyzer()
-            provider?.unbind(*listOfNotNull<UseCase>(analysis, livePreview).toTypedArray())
+            runCatching {
+                analysis?.clearAnalyzer()
+                provider?.unbind(*listOfNotNull<UseCase>(analysis, livePreview).toTypedArray())
+            }.onFailure { Log.w("FaceScan", "Camera detach failed", it) }
             analysis = null
             livePreview = null
         }
@@ -304,8 +317,9 @@ class FaceAuthServiceController(
 
         override fun onDisplayChanged(id: Int) {
             if (id == Display.DEFAULT_DISPLAY && running) {
-                analysis?.targetRotation = rotation()
-                livePreview?.targetRotation = rotation()
+                val angle = rotation()
+                analysis?.let { if (it.targetRotation != angle) it.targetRotation = angle }
+                livePreview?.let { if (it.targetRotation != angle) it.targetRotation = angle }
             }
         }
         override fun onDisplayAdded(id: Int) {}

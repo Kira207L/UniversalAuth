@@ -11,6 +11,9 @@ class Prefs(context: Context) {
     var earlyUnlockHook: Boolean
         get() = store.getBoolean(PrefKeys.EARLY_UNLOCK_HOOK, false)
         set(value) { store.edit().putBoolean(PrefKeys.EARLY_UNLOCK_HOOK, value).apply() }
+    var requireFirstUnlock: Boolean
+        get() = store.getBoolean(PrefKeys.REQUIRE_FIRST_UNLOCK, true)
+        set(value) { store.edit().putBoolean(PrefKeys.REQUIRE_FIRST_UNLOCK, value).apply() }
     var bypassKeyguard: Boolean
         get() = store.getBoolean(PrefKeys.BYPASS_KEYGUARD, true)
         set(value) { store.edit().putBoolean(PrefKeys.BYPASS_KEYGUARD, value).apply() }

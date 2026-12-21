@@ -33,6 +33,7 @@ import ax.nd.faceunlock.overlay.FaceUnlockOverlayView
 import ax.nd.faceunlock.pref.Prefs
 import ax.nd.faceunlock.util.Util
 import ax.nd.faceunlock.overlay.SwipePrompt
+import ax.nd.faceunlock.overlay.CapsuleGeometry
 import ax.nd.universalauth.xposed.common.UnlockPolicy
 import ax.nd.universalauth.xposed.common.XposedConstants
 
@@ -49,7 +50,7 @@ import ax.nd.universalauth.xposed.common.XposedConstants
 class LockscreenFaceAuthService :
     AccessibilityService(),
     SensorEventListener,
-    SmartFaceEngine.VerificationFeedbackListener {
+    DisplayManager.DisplayListener {
 
     private var windowManager: WindowManager? = null
 
@@ -88,10 +89,11 @@ class LockscreenFaceAuthService :
 
     private fun lockedAndAwake() = keyguardManager?.isDeviceLocked == true &&
         keyguardManager?.isKeyguardLocked == true &&
-        getSystemService<android.os.PowerManager>()?.isInteractive == true
+        power?.isInteractive == true
 
     private fun finishFailure() {
         if (!active) return
+        WakeReport.status(if (sawFace) "لم تكتمل مطابقة الوجه" else "انتهى الوقت دون اكتشاف وجه")
         if (!sawFace) {
             hide(animated = true)
             return
@@ -104,12 +106,13 @@ class LockscreenFaceAuthService :
         controller?.stop()
         sensorManager?.unregisterListener(this)
         val view = overlay
+        val failedScan = generation
         view?.playReject()
         clearLight()
         if (count >= prefs.getInt(SmartFaceEngine.KEY_MAX_FAILURES, 3).coerceIn(1, 5)) {
-            android.widget.Toast.makeText(this, "توقف المسح • افتح الجهاز بالطريقة المعتادة", android.widget.Toast.LENGTH_SHORT).show()
+            WakeReport.status("توقف المسح بعد بلوغ حد المحاولات")
         }
-        handler?.postDelayed({ if (overlay === view && !active) hide(animated = true) }, 640L)
+        handler?.postDelayed({ if (failedScan == generation && overlay === view && !active) hide(animated = true) }, 640L)
     }
     private var nightLightOn: Boolean = true
     private var capsuleOn: Boolean = true
@@ -125,10 +128,21 @@ class LockscreenFaceAuthService :
     private lateinit var ambient: AmbientLightDecider
 
     private lateinit var prefs: Prefs
-    private var booted = false
+    private val cycle = WakeCycle()
+    private var connected = false
+    private var wakeReported = false
+    private var lastDisplayState = Display.STATE_UNKNOWN
+    private val power by lazy { getSystemService<android.os.PowerManager>() }
+    private val probeWake = Runnable { checkWake() }
     private var swipeView: SwipePrompt? = null
     private var bootId = -1
-    private val swipeTimeout = Runnable { if (swipeView != null) forceImmediateCleanup() }
+    private val swipeTimeout = Runnable {
+        if (swipeView != null) {
+            WakeReport.status("انتهت مهلة السحب")
+            clearSwipe()
+            hide(animated = true)
+        }
+    }
 
     private fun rememberPresent() {
         if (keyguardManager?.isDeviceLocked != false ||
@@ -141,7 +155,7 @@ class LockscreenFaceAuthService :
         val sp = smartPrefs()
         return UnlockPolicy.canScan(keyguardManager?.isDeviceSecure == true,
             getSystemService<android.os.UserManager>()?.isUserUnlocked == true, bootId,
-            sp.getInt(PRESENT_BOOT, -1), sp.getLong(LAST_PRESENT, -1L), SystemClock.elapsedRealtime()) &&
+            sp.getInt(PRESENT_BOOT, -1), sp.getLong(LAST_PRESENT, -1L), SystemClock.elapsedRealtime(), prefs.requireFirstUnlock) &&
             !Util.isFaceUnlockDisabledByDPM(this) && Util.isFaceUnlockEnrolled(this) &&
             sp.getInt(SmartFaceEngine.KEY_FAILED_SCANS, 0) <
                 sp.getInt(SmartFaceEngine.KEY_MAX_FAILURES, 3).coerceIn(1, 5)
@@ -162,14 +176,10 @@ class LockscreenFaceAuthService :
         ambient = AmbientLightDecider(lightSensor != null)
         handler = Handler(Looper.getMainLooper())
 
-        prefs.store.registerOnSharedPreferenceChangeListener(hookListener)
         bootId = android.provider.Settings.Global.getInt(contentResolver, android.provider.Settings.Global.BOOT_COUNT, -1)
-        booted = getSystemService<android.os.UserManager>()?.isUserUnlocked == true
-        if (booted) {
-            if (smartPrefs().getInt(PRESENT_BOOT, -1) != bootId) rememberPresent()
-            reconfigureUnlockHook()
+        if (smartPrefs().getInt(PRESENT_BOOT, -1) != bootId && keyguardManager?.isKeyguardLocked == false) {
+            rememberPresent()
         }
-        setupUnlockReceiver()
 
         // تحضير النغمة المختارة مسبقاً: أول صوت فتح يُسمع فوراً
         val chime = smartPrefs().getString(SmartFaceEngine.KEY_UNLOCK_CHIME_TYPE, "apple_glass") ?: "apple_glass"
@@ -179,62 +189,90 @@ class LockscreenFaceAuthService :
 
     private fun smartPrefs() = getSharedPreferences(SmartFaceEngine.PREFS_NAME, Context.MODE_PRIVATE)
 
-    private fun setupUnlockReceiver() {
-        val intentFilter = IntentFilter().apply {
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        if (connected) return
+        connected = true
+        val filter = IntentFilter().apply {
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
         }
         unlockReceiver = object : BroadcastReceiver() {
-            override fun onReceive(p0: Context?, p1: Intent?) {
-                when (p1?.action) {
-                    Intent.ACTION_USER_PRESENT -> {
-                        rememberPresent()
-                        if (swipeView != null) forceImmediateCleanup()
-                        if (showingSuccess) return
-                        if (!booted) {
-                            booted = true
-                            reconfigureUnlockHook()
-                        }
-                        forceImmediateCleanup()
-                    }
-                    Intent.ACTION_SCREEN_OFF -> {
-                        forceImmediateCleanup()
-                    }
+            override fun onReceive(context: Context, intent: Intent) {
+                when (intent.action) {
+                    Intent.ACTION_SCREEN_OFF -> sleep()
+                    Intent.ACTION_SCREEN_ON -> wake()
+                    Intent.ACTION_USER_PRESENT -> onPresent(generation, 0)
                 }
             }
         }
-        registerReceiver(unlockReceiver, intentFilter)
+        // These are protected system broadcasts. The optional early signal never
+        // replaces them, even on ROMs with no SystemUI face-listening callback.
+        registerReceiver(unlockReceiver, filter)
+        registerEarlyUnlockReceiver()
+        displayManager?.registerDisplayListener(this, handler)
+        lastDisplayState = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.state ?: Display.STATE_UNKNOWN
+        if (lastDisplayState == Display.STATE_ON) wake()
     }
 
-    private fun unregisterUnlockReceiver() {
-        unlockReceiver?.let {
-            unregisterReceiver(it)
-            unlockReceiver = null
+    private fun onPresent(scan: Int, retry: Int) {
+        if (!connected || scan != generation || power?.isInteractive != true) return
+        // Binder lock state sometimes trails USER_PRESENT. Do not carry this
+        // retry or a grant across a screen-off boundary.
+        if (keyguardManager?.isDeviceLocked != false || keyguardManager?.isKeyguardLocked != false) {
+            if (retry < 4) handler?.postDelayed({ onPresent(scan, retry + 1) }, 60)
+            return
+        }
+        rememberPresent()
+        cycle.finish()
+        handler?.removeCallbacks(probeWake)
+        if (swipeView != null || !showingSuccess) forceImmediateCleanup()
+    }
+
+    private fun wake() {
+        if (!connected) return
+        val pending = cycle.pending()
+        cycle.wake()
+        if (!pending && cycle.pending()) {
+            if (!wakeReported) WakeReport.start()
+            wakeReported = true
+            checkWake()
         }
     }
 
-    private val hookListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (booted && key == ax.nd.faceunlock.pref.PrefKeys.EARLY_UNLOCK_HOOK) reconfigureUnlockHook()
+    private fun checkWake() {
+        if (!connected || !cycle.pending()) return
+        val displayOn = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.state == Display.STATE_ON
+        val delay = cycle.probe(displayOn, displayOn && lockedAndAwake())
+        if (delay == 0) show()
+        else if (delay > 0) handler?.postDelayed(probeWake, delay.toLong())
     }
 
-    private fun reconfigureUnlockHook() {
-        unregisterLockStateReceiver()
-        if (prefs.earlyUnlockHook) registerEarlyUnlockReceiver() else registerNormalReceiver()
+    private fun sleep() {
+        handler?.removeCallbacks(probeWake)
+        cycle.sleep()
+        wakeReported = false
+        if (active || swipeView != null) WakeReport.status("أُلغي المسح عند إطفاء الشاشة")
+        forceImmediateCleanup()
     }
 
-    private fun registerNormalReceiver() {
-        val intentFilter = IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_ON)
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_USER_PRESENT)
-        }
-        lockStateReceiver = object : BroadcastReceiver() {
-            override fun onReceive(p0: Context?, p1: Intent?) {
-                if (!showingSuccess) doubleCheckLockscreenState()
+    override fun onDisplayChanged(id: Int) {
+        if (!connected || id != Display.DEFAULT_DISPLAY) return
+        val display = displayManager?.getDisplay(id) ?: return
+        val state = display.state
+        if (state != lastDisplayState) {
+            lastDisplayState = state
+            when (state) {
+                Display.STATE_ON -> wake()
+                Display.STATE_OFF, Display.STATE_DOZE, Display.STATE_DOZE_SUSPEND -> sleep()
             }
         }
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(lockStateReceiver, intentFilter, RECEIVER_EXPORTED)
-        else registerReceiver(lockStateReceiver, intentFilter)
+        updateOverlayRotation(display.rotation)
+    }
+    override fun onDisplayAdded(id: Int) {}
+    override fun onDisplayRemoved(id: Int) {
+        if (id == Display.DEFAULT_DISPLAY) sleep()
     }
 
     private fun registerEarlyUnlockReceiver() {
@@ -243,12 +281,8 @@ class LockscreenFaceAuthService :
         }
         lockStateReceiver = object : BroadcastReceiver() {
             override fun onReceive(p0: Context?, p1: Intent) {
-                val mode = p1.getBooleanExtra(XposedConstants.EXTRA_EARLY_UNLOCK_MODE, false)
-                if (showingSuccess) return
-                if (mode) {
-                    show()
-                } else {
-                    hide(animated = true)
+                if (prefs.earlyUnlockHook && p1.getBooleanExtra(XposedConstants.EXTRA_EARLY_UNLOCK_MODE, false)) {
+                    wake()
                 }
             }
         }
@@ -258,28 +292,26 @@ class LockscreenFaceAuthService :
         else registerReceiver(lockStateReceiver, intentFilter, permission, null)
     }
 
-    private fun unregisterLockStateReceiver() {
-        lockStateReceiver?.let {
-            unregisterReceiver(it)
-            lockStateReceiver = null
-        }
+    private fun disconnect() {
+        if (!connected) return
+        connected = false
+        displayManager?.unregisterDisplayListener(this)
+        unlockReceiver?.let { unregisterReceiver(it) }
+        lockStateReceiver?.let { unregisterReceiver(it) }
+        unlockReceiver = null
+        lockStateReceiver = null
+        sleep()
+        handler?.removeCallbacksAndMessages(null)
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        disconnect()
+        return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        disconnect()
         super.onDestroy()
-        unregisterLockStateReceiver()
-        unregisterUnlockReceiver()
-        forceImmediateCleanup()
-        prefs.store.unregisterOnSharedPreferenceChangeListener(hookListener)
-    }
-
-    private fun doubleCheckLockscreenState() {
-        val mainDisplayOn = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.state == Display.STATE_ON
-        if (mainDisplayOn && keyguardManager?.isKeyguardLocked == true) {
-            show()
-        } else {
-            forceImmediateCleanup()
-        }
     }
 
     private fun getCurrentDisplayRotation(): Int {
@@ -293,23 +325,44 @@ class LockscreenFaceAuthService :
     // ───────────────────────── دورة العرض ─────────────────────────
 
     private fun show() {
-        if (active || showingSuccess || !lockedAndAwake() || !policyAllowsScan()) return
+        if (active || showingSuccess) return
+        if (!policyAllowsScan()) {
+            WakeReport.status("المسح غير متاح. تحقّق من التسجيل وحدّ المحاولات وافتح الجهاز برمز القفل")
+            return
+        }
+        WakeReport.status("بدء الكاميرا")
         sawFace = false
         val scan = ++generation
         controller = FaceAuthServiceController(this, object : FaceAuthServiceCallbacks {
-            override fun onAuthed() {
+            override fun onFirstFrame(at: Long) {
+                if (scan == generation && active) {
+                    WakeReport.firstFrame(at)
+                    WakeReport.status("جارٍ فحص الوجه")
+                }
+            }
+            override fun onAuthed(verifiedAt: Long) {
                 if (scan != generation || !active) return
-                if (lockedAndAwake() && policyAllowsScan()) completeScan() else forceImmediateCleanup()
+                val now = SystemClock.elapsedRealtime()
+                if (lockedAndAwake() && policyAllowsScan() && UnlockPolicy.fresh(verifiedAt, now, now, 0L, false)) {
+                    WakeReport.matched(verifiedAt)
+                    completeScan(verifiedAt)
+                } else {
+                    WakeReport.status("انتهت صلاحية المطابقة أو تغيّرت حالة القفل")
+                    forceImmediateCleanup()
+                }
             }
             override fun onError(errId: Int, message: String) {
                 handler?.post {
                     if (scan == generation && active) {
                         if (errId == ax.nd.faceunlock.stub.biometrics.BiometricFaceConstants.FACE_ERROR_TIMEOUT) finishFailure()
-                        else hide(animated = true)
+                        else {
+                            WakeReport.status(message)
+                            hide(animated = true)
+                        }
                     }
                 }
             }
-        }, feedback = this)
+        }, feedback = feedbackFor(scan))
 
         // إن كانت طبقة الجلسة السابقة ما زالت تنسحب، أزِلها فوراً وابدأ جلسة نظيفة
         if (overlayAdded) removeOverlay()
@@ -330,7 +383,14 @@ class LockscreenFaceAuthService :
             lightSensor?.let { sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_FASTEST) }
         }
 
-        controller?.start()
+        // Submit the first frame before CameraX touches the UI thread.
+        val startCamera = Runnable {
+            if (generation == scan && active && lockedAndAwake()) controller?.start()
+            else if (generation == scan && active) forceImmediateCleanup()
+        }
+        if (overlayAdded) {
+            android.view.Choreographer.getInstance().postFrameCallback { handler?.post(startCamera) }
+        } else startCamera.run()
     }
 
     private fun hide(animated: Boolean) {
@@ -344,7 +404,7 @@ class LockscreenFaceAuthService :
         clearLight()
         val o = overlay
         if (animated && overlayAdded && o != null) {
-            o.retract { removeOverlay() }
+            o.retract { if (overlay === o) removeOverlay() }
         } else {
             removeOverlay()
         }
@@ -363,13 +423,54 @@ class LockscreenFaceAuthService :
 
     // ───────────────────────── النافذة الواحدة ─────────────────────────
 
+    private var overlayRotation = -1
+    private var overlayEdgeMode = "auto"
+    private var fullSurface = false
+
+    // On a bezel-camera Tab A7 the moving object only needs a small surface.
+    // A full screen buffer is reserved for actual fill light or display cutouts.
+    private fun layoutOverlay(view: FaceUnlockOverlayView, rotation: Int) {
+        val metrics = resources.displayMetrics
+        val display = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)
+        val size = android.graphics.Point()
+        @Suppress("DEPRECATION")
+        display?.getRealSize(size)
+        val width = size.x.takeIf { it > 0 } ?: metrics.widthPixels
+        val height = size.y.takeIf { it > 0 } ?: metrics.heightPixels
+        val natural = CapsuleGeometry.naturalEdge(Build.MODEL, Build.DEVICE, width, height, rotation)
+        val compact = !fullSurface && capsuleOn && display?.cutout == null &&
+            (Build.DEVICE.startsWith("gta4l") || Build.MODEL.startsWith("SM-T505") || Build.MODEL.startsWith("SM-T500"))
+        val edge = CapsuleGeometry.rotatedEdge(CapsuleGeometry.parseEdge(overlayEdgeMode, natural), rotation)
+        val long = (176 * metrics.density + .5f).toInt()
+        val short = (56 * metrics.density + .5f).toInt()
+        val horizontal = edge == CapsuleGeometry.EDGE_TOP || edge == CapsuleGeometry.EDGE_BOTTOM
+        overlayParams.width = if (!compact) -1 else if (horizontal) long else short
+        overlayParams.height = if (!compact) -1 else if (horizontal) short else long
+        overlayParams.gravity = if (!compact) Gravity.TOP or Gravity.START else when (edge) {
+            CapsuleGeometry.EDGE_TOP -> Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            CapsuleGeometry.EDGE_BOTTOM -> Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            CapsuleGeometry.EDGE_LEFT -> Gravity.LEFT or Gravity.CENTER_VERTICAL
+            else -> Gravity.RIGHT or Gravity.CENTER_VERTICAL
+        }
+        overlayRotation = rotation
+        view.configure(overlayEdgeMode, capsuleOn, rotation, fillStrength, if (compact) edge else -1)
+    }
+
+    private fun updateOverlayRotation(rotation: Int) {
+        val view = overlay ?: return
+        if (rotation == overlayRotation) return
+        layoutOverlay(view, rotation)
+        runCatching { windowManager?.updateViewLayout(view, overlayParams) }
+    }
+
     private fun ensureOverlay() {
         if (overlayAdded) return
         try {
             val sp = smartPrefs()
-            val edgeMode = sp.getString(SmartFaceEngine.KEY_CAMERA_EDGE, "auto") ?: "auto"
+            overlayEdgeMode = sp.getString(SmartFaceEngine.KEY_CAMERA_EDGE, "auto") ?: "auto"
             val view = FaceUnlockOverlayView(this)
-            view.configure(edgeMode, capsuleOn, getCurrentDisplayRotation(), fillStrength)
+            fullSurface = !capsuleOn
+            layoutOverlay(view, getCurrentDisplayRotation())
             overlayParams.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
             windowManager?.addView(view, overlayParams)
             overlay = view
@@ -387,6 +488,7 @@ class LockscreenFaceAuthService :
         showingSuccess = false
         if (!overlayAdded) return
         try {
+            overlay?.let { WakeReport.frameGap(it.largestGapNanos) }
             overlay?.stopAnimations()
             windowManager?.removeView(overlay)
         } catch (e: Exception) {
@@ -408,6 +510,10 @@ class LockscreenFaceAuthService :
         sensorManager?.unregisterListener(this)
         if (!overlayAdded) ensureOverlay()
         val view = overlay ?: return
+        if (!fullSurface) {
+            fullSurface = true
+            layoutOverlay(view, getCurrentDisplayRotation())
+        }
         overlayParams.screenBrightness = fillStrength
         runCatching { windowManager?.updateViewLayout(view, overlayParams) }
         view.setFillLight(true)
@@ -434,29 +540,28 @@ class LockscreenFaceAuthService :
     override fun onInterrupt() {
     }
 
-    override fun onFrameStats(meanLuma: Float, faceLuma: Float) {
-        val scan = generation
-        handler?.post {
-            if (scan != generation || !active || !nightLightOn || ambient.isLatched()) return@post
-            val now = SystemClock.elapsedRealtime()
-            ambient.onCameraFrame(now, meanLuma, faceLuma)
-            if (ambient.update(now)) latchFillLight()
+    private fun feedbackFor(scan: Int) = object : SmartFaceEngine.VerificationFeedbackListener {
+        override fun onFrameStats(meanLuma: Float, faceLuma: Float) {
+            handler?.post {
+                if (scan != generation || !active || !nightLightOn || ambient.isLatched()) return@post
+                val now = SystemClock.elapsedRealtime()
+                ambient.onCameraFrame(now, meanLuma, faceLuma)
+                if (ambient.update(now)) latchFillLight()
+            }
         }
-    }
 
-    override fun onScanningState(faceDetected: Boolean, confidence: Float) {
-        val scan = generation
-        handler?.post {
-            if (scan != generation || !active) return@post
-            if (faceDetected) sawFace = true
-            if (overlayAdded) overlay?.setEngaged(faceDetected, confidence)
+        override fun onScanningState(faceDetected: Boolean, confidence: Float) {
+            handler?.post {
+                if (scan != generation || !active) return@post
+                if (faceDetected) sawFace = true
+                if (overlayAdded) overlay?.setEngaged(faceDetected, confidence)
+            }
         }
-    }
 
-    override fun onVerifyRejected(reasonCode: Int) {
-        val scan = generation
-        handler?.post {
-            if (scan == generation && active) finishFailure()
+        override fun onVerifyRejected(reasonCode: Int) {
+            handler?.post {
+                if (scan == generation && active) finishFailure()
+            }
         }
     }
 
@@ -469,26 +574,28 @@ class LockscreenFaceAuthService :
         runCatching { windowManager?.removeViewImmediate(view) }
     }
 
-    private fun completeScan() {
+    private fun completeScan(verified: Long) {
         active = false
         showingSuccess = true
         sensorManager?.unregisterListener(this)
         clearLight()
-        val verified = SystemClock.elapsedRealtime()
+        overlay?.prepareLock()
         if (prefs.bypassKeyguard) return requestDismissal(verified, false)
 
         val scan = generation
         val density = resources.displayMetrics.density
         val params = WindowManager.LayoutParams(
-            (248 * density).toInt(), (60 * density).toInt(),
+            minOf((340 * density).toInt(), (resources.displayMetrics.widthPixels * .72f).toInt()),
+            (96 * density).toInt(),
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_SECURE,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            y = (68 * density).toInt()
+            y = (8 * density).toInt()
         }
+        WakeReport.status("في انتظار السحب من السهم")
         val prompt = SwipePrompt(this) {
             if (scan == generation && showingSuccess && swipeView != null) {
                 clearSwipe()
@@ -498,8 +605,9 @@ class LockscreenFaceAuthService :
         swipeView = prompt
         try {
             checkNotNull(windowManager).addView(prompt, params)
-            handler?.postDelayed(swipeTimeout, UnlockPolicy.SWIPE_MS)
+            handler?.postDelayed(swipeTimeout, (verified + UnlockPolicy.SWIPE_MS - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
         } catch (e: Exception) {
+            WakeReport.status("تعذّر عرض سهم السحب")
             Log.w(TAG, "Could not display swipe confirmation", e)
             forceImmediateCleanup()
         }
@@ -508,6 +616,7 @@ class LockscreenFaceAuthService :
     private fun requestDismissal(verified: Long, swipe: Boolean) {
         val issued = SystemClock.elapsedRealtime()
         if (!lockedAndAwake() || !policyAllowsScan() || !UnlockPolicy.fresh(verified, issued, issued, 0L, swipe)) {
+            WakeReport.status("انتهت صلاحية الطلب أو تغيّرت حالة القفل")
             forceImmediateCleanup()
             return
         }
@@ -527,11 +636,16 @@ class LockscreenFaceAuthService :
             putExtra(XposedConstants.EXTRA_UNLOCK_MODE, unlockAnimation)
             putExtra(XposedConstants.EXTRA_BYPASS_KEYGUARD, true)
         }
+        WakeReport.requested(issued)
+        WakeReport.status("في انتظار تأكيد النظام")
         val timeout = Runnable {
-            if (showingSuccess && scan == generation) removeOverlay()
+            if (showingSuccess && scan == generation) {
+                WakeReport.status("لم يصل رد من وحدة النظام")
+                hide(animated = true)
+            }
         }
         handler?.postDelayed(timeout, 2000)
-        sendOrderedBroadcast(request, null, object : BroadcastReceiver() {
+        val response = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 handler?.removeCallbacks(timeout)
                 if (!showingSuccess || scan != generation) return
@@ -539,23 +653,31 @@ class LockscreenFaceAuthService :
                     // An IPC acknowledgement is not proof that Keyguard actually went away.
                     awaitDismissal(scan, issued + 2000L)
                 } else {
-                    removeOverlay()
-                    android.widget.Toast.makeText(context, "استخدم قفل الجهاز • لم يؤكد النظام طلب الفتح", android.widget.Toast.LENGTH_SHORT).show()
+                    WakeReport.status("لم تُجز وحدة النظام الفتح. تحقّق من تفعيل الوحدة وقيود القفل")
+                    hide(animated = true)
                 }
             }
-        }, handler, android.app.Activity.RESULT_CANCELED, null, null)
+        }
+        try {
+            sendOrderedBroadcast(request, null, response, handler, android.app.Activity.RESULT_CANCELED, null, null)
+        } catch (e: SecurityException) {
+            handler?.removeCallbacks(timeout)
+            WakeReport.status("رفض النظام إرسال طلب الفتح")
+            hide(animated = true)
+        }
     }
 
     private fun awaitDismissal(scan: Int, deadline: Long) {
         if (!showingSuccess || generation != scan) return
         if (keyguardManager?.isDeviceLocked == false && keyguardManager?.isKeyguardLocked == false) {
+            WakeReport.dismissed()
             rememberPresent()
             playConfirmation()
         } else if (SystemClock.elapsedRealtime() < deadline) {
-            handler?.postDelayed({ awaitDismissal(scan, deadline) }, 40L)
+            handler?.postDelayed({ awaitDismissal(scan, deadline) }, 24L)
         } else {
-            forceImmediateCleanup()
-            android.widget.Toast.makeText(this, "الجهاز ما زال مقفلًا. استخدم رمز القفل", android.widget.Toast.LENGTH_SHORT).show()
+            WakeReport.status("استلم النظام الطلب وظل القفل مغلقًا")
+            hide(animated = true)
         }
     }
 
@@ -570,7 +692,7 @@ class LockscreenFaceAuthService :
         }
 
         val view = overlay
-        if (overlayAdded && view != null) view.playSuccess { removeOverlay() }
+        if (overlayAdded && view != null) view.playSuccess { if (overlay === view) removeOverlay() }
         else removeOverlay()
     }
 

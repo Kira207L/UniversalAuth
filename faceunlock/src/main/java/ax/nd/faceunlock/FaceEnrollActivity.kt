@@ -121,7 +121,7 @@ class FaceEnrollActivity : Activity(), FaceAuthServiceCallbacks {
             else "اكتمل ${Integer.bitCount(mask)} من ٤ • يمكنك البدء بأي اتجاه"
     }
 
-    override fun onAuthed() {
+    override fun onAuthed(verifiedAt: Long) {
         complete = true
         setResult(RESULT_OK)
         ring.update(15, -1, 1f, false)

@@ -13,6 +13,15 @@ public class UnlockPolicyTest {
         assertFalse(UnlockPolicy.canScan(true, true, 1, 1, 500, 100));
     }
 
+    @Test public void optOutNeverOverridesAndroidOrReusesAnotherBootClock() {
+        assertFalse(UnlockPolicy.canScan(true, false, 2, 1, 1000, 2000, false));
+        assertFalse(UnlockPolicy.canScan(false, true, 2, 1, 1000, 2000, false));
+        assertFalse(UnlockPolicy.canScan(true, true, 2, 1, 1000, 2000, true));
+        assertTrue(UnlockPolicy.canScan(true, true, 2, 1, 1000, 2000, false));
+        assertFalse(UnlockPolicy.canScan(true, true, 2, 1, 2999999, 3000000, false));
+        assertFalse(UnlockPolicy.canScan(true, true, 2, 2, 1, 2700001, false));
+    }
+
     @Test public void fortyFiveMinuteBoundarySurvivesServiceRestart() {
         assertTrue(UnlockPolicy.canScan(true, true, 12, 12, 5, 2700004));
         assertFalse(UnlockPolicy.canScan(true, true, 12, 12, 5, 2700005));
