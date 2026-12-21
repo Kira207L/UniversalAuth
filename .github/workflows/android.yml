@@ -2,7 +2,7 @@ name: Android CI
 
 on:
   push:
-    branches: [ "a15", "Cludwep" ]
+    branches: [ "a15", "Cludwep", "Opus" ]
   workflow_dispatch:
 
 jobs:

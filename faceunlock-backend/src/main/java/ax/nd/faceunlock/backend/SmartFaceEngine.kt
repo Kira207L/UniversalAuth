@@ -364,7 +364,16 @@ class SmartFaceEngine(context: Context) {
         return antiSpoofInterpreter != null || !requireNeuralPad()
     }
 
-    private fun requireNeuralPad(): Boolean = prefs.getBoolean(KEY_REQUIRE_NEURAL_PAD, true)
+    /** 
+     * يُمكن تعطيل اشتراط نموذج مكافحة التزييف العصبي (minifasnet.tflite) إذا كان مفقوداً.
+     * في هذه الحالة، يُرفع مستوى الأمان تلقائياً لـ STRICT ويُعتمد على:
+     * - تحليل العمق ثلاثي الأبعاد (Face Mesh)
+     * - نسيج الجلد (sharpness + chroma std)
+     * - المطابقة البيومترية الصارمة
+     * 
+     * هذا يوفر حماية أقوى من face unlock العادي، لكن ليس Class 3 كاملاً.
+     */
+    private fun requireNeuralPad(): Boolean = prefs.getBoolean(KEY_REQUIRE_NEURAL_PAD, false)
 
     /** يُستدعى عند بدء كل مسح (تحقق أو تسجيل): جلسة نظيفة تماماً. */
     fun onScanStart() {
@@ -511,14 +520,14 @@ class SmartFaceEngine(context: Context) {
         }
 
         val now = SystemClock.elapsedRealtime()
-        if (now - lastEnrollCaptureTimeMs < 380L) {
+        if (now - lastEnrollCaptureTimeMs < 350L) {
             return CODE_KEEP_STILL
         }
 
         val angleMatched = when (enrollStage) {
             0 -> {
                 currentEnrollHint = "حرّك رأسك ببطء نحو اليمين"
-                if (abs(yaw) in 12f..44f && abs(pitch) <= 22f) {
+                if (abs(yaw) in 8f..44f && abs(pitch) <= 22f) {
                     stage0YawSign = if (yaw >= 0) 1f else -1f
                     currentEnrollYawSign = stage0YawSign
                     true
@@ -526,15 +535,15 @@ class SmartFaceEngine(context: Context) {
             }
             1 -> {
                 currentEnrollHint = "حرّك رأسك ببطء نحو اليسار"
-                (yaw * -stage0YawSign) in 12f..44f && abs(pitch) <= 22f
+                (yaw * -stage0YawSign) in 8f..44f && abs(pitch) <= 22f
             }
             2 -> {
                 currentEnrollHint = "ارفع رأسك ببطء للأعلى"
-                pitch in 9f..38f && abs(yaw) <= 22f
+                pitch in 7f..38f && abs(yaw) <= 22f
             }
             3 -> {
                 currentEnrollHint = "اخفض رأسك ببطء للأسفل"
-                pitch in -38f..-9f && abs(yaw) <= 22f
+                pitch in -38f..-7f && abs(yaw) <= 22f
             }
             else -> true
         }
