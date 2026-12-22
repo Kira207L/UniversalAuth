@@ -9,6 +9,10 @@ public final class Nv21 {
     public static void plane(ByteBuffer source, int stride, int pixel, int width, int height,
                              byte[] dest, int offset, int step) {
         ByteBuffer data = source.duplicate();
+        if (pixel == 1 && step == 1 && stride == width) {
+            data.get(dest, offset, width * height);
+            return;
+        }
         int start = data.position();
         for (int y = 0; y < height; y++) {
             int row = start + y * stride;

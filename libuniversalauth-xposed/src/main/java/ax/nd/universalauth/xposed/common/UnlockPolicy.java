@@ -27,6 +27,11 @@ public final class UnlockPolicy {
                 && now - issued <= IPC_MS && now - verified < (swipe ? SWIPE_MS : IPC_MS);
     }
 
+    public static long remainingSwipeMs(long verifiedAt, long now) {
+        if (verifiedAt <= 0 || now < verifiedAt) return 0;
+        return Math.max(0L, SWIPE_MS - (now - verifiedAt));
+    }
+
     public static boolean upwardSwipe(float riseDp, float driftDp, long durationMs) {
         return durationMs >= 40 && durationMs <= 1800 && riseDp >= 40 && riseDp > Math.abs(driftDp) * 1.25f;
     }

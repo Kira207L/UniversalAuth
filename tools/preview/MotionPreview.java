@@ -11,26 +11,28 @@ public final class MotionPreview {
     public static void main(String[] args) throws Exception {
         for (boolean success : new boolean[]{true, false}) {
             BezelMotion edge = new BezelMotion();
-            Spring morph = new Spring(.41f, .85f, 0);
+            Spring morph = new Spring(.30f, .83f, 0);
             Spring lift = new Spring(.26f, .66f, 0);
-            Spring turn = new Spring(.47f, .77f, 0);
+            Spring turn = new Spring(.34f, .76f, 0);
             Spring pulse = new Spring(.50f, 1, 0);
             Spring stretch = new Spring(.27f, .49f, 0);
             Spring shake = new Spring(.115f, .11f, 0);
             Spring[] springs = {morph, lift, turn, pulse, stretch, shake};
             BufferedImage image = new BufferedImage(1080, 480, BufferedImage.TYPE_3BYTE_BGR);
-            int retract = 100;
+            int retract = success ? 92 : 100;
             for (int i = 0; i < 162; ++i) {
                 if (i == 5) edge.show();
                 if (i == 62) {
                     morph.setTarget(1);
-                    if (success) stretch.kick(-2);
+                    if (success) { morph.kick(3.2f); stretch.kick(-2); }
                     else lift.setTarget(.10f);
                 }
                 if (success) {
-                    if (i == 72) { lift.setTarget(.41f); stretch.kick(5); }
-                    if (i == 77) { turn.setTarget(1); pulse.setTarget(1); }
-                    if (i == 88) { lift.setTarget(.26f); stretch.kick(-2); }
+                    if (i == 72) {
+                        lift.setTarget(.41f); lift.kick(3); stretch.kick(4);
+                        turn.setTarget(1); turn.kick(3.5f); pulse.setTarget(1);
+                    }
+                    if (i == 82) { lift.setTarget(.26f); stretch.kick(-2); }
                 } else {
                     if (i == 73) { shake.kick(65); stretch.kick(-7); }
                     if (i == 78) lift.setTarget(0);

@@ -27,6 +27,18 @@ public class UnlockPolicyTest {
         assertFalse(UnlockPolicy.canScan(true, true, 12, 12, 5, 2700005));
     }
 
+    @Test public void countdownAndAuthorizationExpireAtExactlyFiveSeconds() {
+        assertEquals(5000, UnlockPolicy.remainingSwipeMs(500,500));
+        assertEquals(1, UnlockPolicy.remainingSwipeMs(500,5499));
+        assertEquals(0, UnlockPolicy.remainingSwipeMs(500,5500));
+        assertEquals(0, UnlockPolicy.remainingSwipeMs(500,450));
+        assertEquals(0, UnlockPolicy.remainingSwipeMs(0,450));
+        for (long now = 500; now <= 5600; now++) {
+            assertEquals(UnlockPolicy.remainingSwipeMs(500, now) > 0,
+                    UnlockPolicy.fresh(500, now, now, 0, true));
+        }
+    }
+
     @Test public void swipeGrantExpiresAndCannotBeReissued() {
         assertTrue(UnlockPolicy.fresh(100, 4300, 4400, 90, true));
         assertFalse(UnlockPolicy.fresh(100, 4300, 5100, 90, true));

@@ -2,82 +2,73 @@ package ax.nd.faceunlock.overlay
 
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
-import android.graphics.Path
+import android.graphics.Shader
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import ax.nd.universalauth.xposed.common.UnlockPolicy
 
-/** A small, visible swipe target above navigation. No banners or lock-screen event monitoring. */
-class SwipePrompt(context: Context, private val confirm: () -> Unit) : View(context) {
+/** A narrow edge affordance. Leave navigation, notifications and the system lock icon alone. */
+class SwipePrompt(
+    context: Context,
+    private val verifiedAt: Long,
+    private val confirm: () -> Unit
+) : View(context) {
     private val density = resources.displayMetrics.density
-    private val chevron = Path().apply {
-        moveTo(-10f, 4f)
-        lineTo(0f, -3f)
-        lineTo(10f, 4f)
-    }
-    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-    private var downX = 0f
-    private var downY = 0f
+    private val glow = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var originX = 0f
+    private var originY = 0f
     private var pointer = -1
     private var confirmed = false
 
     init {
-        contentDescription = "تم التعرّف. اسحب السهم لأعلى لإتمام الفتح"
+        contentDescription = "تم التعرّف. اسحب لأعلى من أسفل الشاشة خلال خمس ثوانٍ"
         filterTouchesWhenObscured = true
         accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
     }
 
-    override fun onDraw(canvas: Canvas) {
-        canvas.translate(width * .5f, height * .5f)
-        canvas.scale(density, density)
-        stroke.color = 0x66000000
-        stroke.strokeWidth = 4.5f
-        canvas.drawPath(chevron, stroke)
-        stroke.color = Color.WHITE
-        stroke.strokeWidth = 2.5f
-        canvas.drawPath(chevron, stroke)
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        if (w <= 0) return
+        glow.shader = LinearGradient(0f, 0f, w.toFloat(), 0f,
+            intArrayOf(0x00ffffff, 0xcdffffff.toInt(), 0x00ffffff), null, Shader.TileMode.CLAMP)
     }
 
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
-        alpha = 0f
-        translationY = 6f * density
-        animate().alpha(1f).translationY(0f).setDuration(135).start()
+    override fun onDraw(canvas: Canvas) {
+        val remaining = UnlockPolicy.remainingSwipeMs(verifiedAt, SystemClock.elapsedRealtime())
+        if (remaining <= 0 || confirmed) return
+        // Keep a visible touch target without drawing over the system's padlock.
+        val y = height - 5f * density
+        canvas.drawRect(0f, y, width.toFloat(), y + 1.5f * density, glow)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (confirmed) return true
+        if (confirmed || UnlockPolicy.remainingSwipeMs(verifiedAt, SystemClock.elapsedRealtime()) == 0L)
+            return false
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             pointer = event.getPointerId(0)
-            downX = event.rawX
-            downY = event.rawY
+            originX = event.rawX
+            originY = event.rawY
             return true
         }
-        val valid = event.pointerCount == 1 && event.getPointerId(0) == pointer
-        if (valid && (event.actionMasked == MotionEvent.ACTION_MOVE || event.actionMasked == MotionEvent.ACTION_UP)) {
-            val rise = (downY - event.rawY) / density
-            val dx = (event.rawX - downX) / density
+        if (event.pointerCount == 1 && event.getPointerId(0) == pointer &&
+            (event.actionMasked == MotionEvent.ACTION_MOVE || event.actionMasked == MotionEvent.ACTION_UP)) {
+            val rise = (originY - event.rawY) / density
+            val dx = (event.rawX - originX) / density
             if (UnlockPolicy.upwardSwipe(rise, dx, event.eventTime - event.downTime)) {
                 confirmed = true
-                // Do not remove a window during dispatch of its own touch event.
                 post { confirm() }
                 return true
             }
             if (event.actionMasked == MotionEvent.ACTION_MOVE) {
                 animate().cancel()
-                alpha = 1f
-                translationY = -rise.coerceIn(0f, 64f) * density * .40f
+                translationY = -rise.coerceIn(0f, 64f) * density * .30f
                 return true
             }
         }
         pointer = -1
-        animate().alpha(1f).translationY(0f).setDuration(130).start()
+        animate().translationY(0f).setDuration(110).start()
         return true
     }
 }

@@ -5,6 +5,9 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
+import android.os.CancellationSignal
 import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
@@ -53,6 +56,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var animValueText: TextView
     private lateinit var modelRowText: TextView
     private lateinit var securityValueText: TextView
+    private lateinit var platformValue: TextView
+    private var platformCheck: CancellationSignal? = null
     private lateinit var edgeValueText: TextView
     private lateinit var fillValueText: TextView
     private lateinit var perfValueText: TextView
@@ -212,6 +217,9 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { showModelDetails() }
         }
         statusGroup.addView(modelRowText)
+        statusGroup.addView(createHairlineDivider())
+        platformValue = TextView(themedCtx)
+        statusGroup.addView(createValueRow("مصادقة النظام • Class 3", platformValue) { showPlatformStatus() })
         root.addView(statusGroup)
 
         val faceActionsGroup = createInsetGroup()
@@ -377,7 +385,7 @@ class MainActivity : AppCompatActivity() {
 
         lockBehaviorGroup.addView(createSysToggleRow(
             title = "الدخول مباشرة بعد التعرّف",
-            subtitle = "عند إيقافه تظل شاشة القفل ظاهرة. اسحب السهم أسفل الشاشة لأعلى خلال ٥ ثوانٍ لإتمام الفتح",
+            subtitle = "عند إيقافه، اسحب لأعلى من الحافة المضيئة فوق شريط التنقل خلال ٥ ثوانٍ. يبقى الجهاز مقفلًا حتى تسحب",
             initialVal = sysPrefs.bypassKeyguard,
             onChanged = { sysPrefs.bypassKeyguard = it }
         ))
@@ -630,7 +638,79 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onStop() {
+        platformCheck?.cancel()
+        platformCheck = null
+        super.onStop()
+    }
+
+    private fun platformStatus(): Int {
+        if (android.os.Build.VERSION.SDK_INT < 30) return -1
+        return runCatching {
+            getSystemService(BiometricManager::class.java)
+                .canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+        }.getOrDefault(-1)
+    }
+
+    private fun platformLabel(status: Int): String = when (status) {
+        BiometricManager.BIOMETRIC_SUCCESS -> "متاحة للاختبار"
+        BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> "غير مسجّلة"
+        BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE -> "غير مدعومة"
+        BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE -> "متوقفة مؤقتًا"
+        BiometricManager.BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED -> "يلزم تحديث أمني"
+        else -> "غير مؤكدة"
+    }
+
+    private fun showPlatformStatus() {
+        val status = platformStatus()
+        val dialog = AlertDialog.Builder(themedCtx)
+            .setTitle("مصادقة أندرويد القوية")
+            .setMessage("حالة Class 3 في النظام • ${platformLabel(status)}\n\n" +
+                "قد تكون الوسيلة المتاحة بصمة إصبع أو وجهًا يدعمه النظام. يستخدم الاختبار نافذة أندرويد للقياسات الحيوية القوية فقط. " +
+                "لا يختبر هذا الخيار كاميرا Astra ولا يمنحها اعتمادًا مصرفيًا.")
+            .setNegativeButton("إغلاق", null)
+        if (android.os.Build.VERSION.SDK_INT >= 30 && status == BiometricManager.BIOMETRIC_SUCCESS) {
+            dialog.setPositiveButton("اختبار النظام") { _, _ -> checkPlatformBiometric() }
+        }
+        dialog.show()
+    }
+
+    @androidx.annotation.RequiresApi(30)
+    private fun checkPlatformBiometric() {
+        // A diagnostic only. This prompt has no connection to SystemUI dismissal
+        // or face enrollment, and never falls back to a PIN or weak authenticator.
+        if (platformCheck != null) return
+        val signal = CancellationSignal()
+        platformCheck = signal
+        fun finishTest(message: String) {
+            if (platformCheck !== signal) return
+            platformCheck = null
+            if (!isFinishing && !isDestroyed && !signal.isCanceled) {
+                AlertDialog.Builder(themedCtx).setTitle("اختبار النظام")
+                    .setMessage(message).setPositiveButton("حسنًا", null).show()
+            }
+        }
+        try {
+            val prompt = BiometricPrompt.Builder(this)
+                .setTitle("اختبار مصادقة أندرويد القوية")
+                .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+                .setNegativeButton("إلغاء", mainExecutor) { _, _ -> platformCheck = null }
+                .build()
+            prompt.authenticate(signal, mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    finishTest("نجح تحقق النظام بوسيلة قوية. لا ينطبق هذا التصنيف على وجه Astra.")
+                }
+                override fun onAuthenticationError(code: Int, message: CharSequence) {
+                    finishTest(message.toString())
+                }
+            })
+        } catch (_: RuntimeException) {
+            finishTest("تعذر تشغيل مصادقة النظام على هذا الجهاز.")
+        }
+    }
+
     private fun updateDashboardState() {
+        platformValue.text = platformLabel(platformStatus())
         val isEnrolled = Util.isFaceUnlockEnrolled(this)
         val dotDrawable = GradientDrawable().apply {
             shape = GradientDrawable.OVAL

@@ -743,11 +743,20 @@ class SmartFaceEngine(context: Context) {
         }
 
         if (!active()) return CODE_KEEP_STILL
-        // الطبقة 2: مطابقة الهوية (سريعة، قبل الطبقات الثقيلة)
-        val embedding = extractEmbedding(aligned)
+        // Overlap mesh with matching only after a fully validated preceding
+        // frame. The speculative job can never publish a decision on its own.
+        val earlyMesh = if (session.goodStreak() > 0 &&
+            LiveCheck.attentive(detected.leftEyeOpen, detected.rightEyeOpen)) {
+            submitMesh(detected, active)
+        } else null
+        val embedding = try { extractEmbedding(aligned) } catch (error: Throwable) {
+            earlyMesh?.cancel(false)
+            throw error
+        }
         if (embedding == null) {
             session.onInconclusive()
             diagStage = "تعذّر استخراج البصمة"
+            earlyMesh?.cancel(false)
             return CODE_KEEP_STILL
         }
         val targetPose = inferPoseBucket(detected.yaw, detected.pitch)
@@ -755,6 +764,7 @@ class SmartFaceEngine(context: Context) {
         diagMatch = match.combined
         diagMatchMin = profile.matchCombined
         if (!(match.combined >= profile.matchCombined && match.max >= profile.matchSingleMax)) {
+            earlyMesh?.cancel(false)
             return reject(now, CODE_MISMATCH, "المطابقة")
         }
         // Learn open eyes during auto-exposure so a natural first blink isn't missed.
@@ -763,19 +773,24 @@ class SmartFaceEngine(context: Context) {
             session.onInconclusive()
             diagStage = "ارمش بكلتا عينيك ثم افتحهما"
             feedbackListener?.onScanningState(true, .7f)
+            earlyMesh?.cancel(false)
             return CODE_KEEP_STILL
         }
         if (!LiveCheck.attentive(detected.leftEyeOpen, detected.rightEyeOpen)) {
             session.onInconclusive()
             diagStage = "افتح عينيك وانظر إلى الشاشة"
+            earlyMesh?.cancel(false)
             return CODE_KEEP_STILL
         }
         feedbackListener?.onScanningState(faceDetected = true, confidence = 0.85f)
 
         // الطبقتان 3 و4: العمق ثلاثي الأبعاد ومكافحة التزييف العصبي بالتوازي، بمهلة إجمالية
-        if (!active()) return CODE_KEEP_STILL
+        if (!active()) {
+            earlyMesh?.cancel(false)
+            return CODE_KEEP_STILL
+        }
         val deadline = SystemClock.elapsedRealtime() + (if (warmedUp) 450L else 1800L)
-        val meshFuture: Future<FaceGeometry?> = aiExecutor.submit(Callable<FaceGeometry?> { measureGeometry(detected) })
+        val meshFuture = earlyMesh ?: submitMesh(detected, active)
         val spoofFuture = aiExecutor.submit(Callable<Float> {
             runAntiSpoofing(cropSquare(detected.bitmap, detected.scaledBox, SPOOF_CROP_SCALE, spoofInputSize, roll = detected.roll))
         })
@@ -924,6 +939,9 @@ class SmartFaceEngine(context: Context) {
         val relief: Float,
         val plausible: Boolean
     )
+
+    private fun submitMesh(d: DetectedFrame, active: () -> Boolean): Future<FaceGeometry?> =
+        aiExecutor.submit(Callable<FaceGeometry?> { if (active()) measureGeometry(d) else null })
 
     private fun measureGeometry(d: DetectedFrame): FaceGeometry? {
         // ML Kit mesh expects a selfie-sized face. Transform the detection into the same crop.

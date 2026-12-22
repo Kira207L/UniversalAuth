@@ -6,7 +6,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
-import android.util.Size
+import ax.nd.faceunlock.camera.CameraPolicy
+import ax.nd.faceunlock.camera.FrontCamera
 import android.view.Display
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -29,7 +30,7 @@ interface FaceAuthServiceCallbacks {
     fun onAuthed(verifiedAt: Long)
     fun onError(errId: Int, message: String)
     fun onEnrollmentFrame() {}
-    fun onFirstFrame(at: Long) {}
+    fun onFirstFrame(at: Long, mode: String) {}
 }
 
 /** One engine on a serial worker. Camera ownership and callbacks change only on main. */
@@ -37,6 +38,18 @@ object FaceRuntime {
     val worker = Executors.newSingleThreadExecutor()
     val main = Handler(Looper.getMainLooper())
     private var cached: SmartFaceEngine? = null
+    // CameraX retains its own provider. Cache only stream metadata, never an open camera.
+    private var cachedInfo: androidx.camera.core.CameraInfo? = null
+    private var camera = FrontCamera()
+
+    internal fun cameraProfile(provider: ProcessCameraProvider): FrontCamera {
+        val info = CameraSelector.DEFAULT_FRONT_CAMERA.filter(provider.availableCameraInfos).first()
+        if (info !== cachedInfo) {
+            camera = runCatching { FrontCamera.probe(info) }.getOrDefault(FrontCamera())
+            cachedInfo = info
+        }
+        return camera
+    }
     var owner: FaceAuthServiceController.Scan? = null
         internal set
 
@@ -49,7 +62,10 @@ object FaceRuntime {
         val app = context.applicationContext
         if (ContextCompat.checkSelfPermission(app, android.Manifest.permission.CAMERA)
             == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            runCatching { ProcessCameraProvider.getInstance(app) }
+            runCatching {
+                val future = ProcessCameraProvider.getInstance(app)
+                future.addListener({ runCatching { cameraProfile(future.get()) } }, ContextCompat.getMainExecutor(app))
+            }
         }
         worker.execute {
             runCatching { engine(app).warmUpAsync() }.onFailure { Log.e("FaceRuntime", "Warmup failed", it) }
@@ -117,6 +133,7 @@ class FaceAuthServiceController(
         @Volatile private var previewReady = false
         private var prepared = false
         private var lastCaptureNanos = -1L
+        @Volatile private var profile = FrontCamera()
         @Volatile private var reportedFrame = false
         @Volatile private var finished = false
         private val timeout = Runnable {
@@ -145,6 +162,7 @@ class FaceAuthServiceController(
                 if (prepared) FaceRuntime.engine(app).endScan()
                 prepared = false
                 lastCaptureNanos = -1L
+                reportedFrame = false
             }
             main.postDelayed({ if (running) bindCamera() }, 180)
         }
@@ -175,11 +193,18 @@ class FaceAuthServiceController(
             val id = ++binding
             lastFrame = SystemClock.elapsedRealtime()
             waitingSince = lastFrame
-            val stream = ImageAnalysis.Builder()
-                .setTargetResolution(Size(640, 480))
-                .setTargetRotation(rotation())
-                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                .build()
+            profile = if (retried) FrontCamera() else
+                runCatching { FaceRuntime.cameraProfile(checkNotNull(provider)) }.getOrDefault(FrontCamera())
+            val stream = try {
+                val builder = ImageAnalysis.Builder()
+                    .setTargetRotation(rotation())
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                profile.configure(builder, preview != null)
+                builder.build()
+            } catch (e: Exception) {
+                Log.w("FaceScan", "Unsupported stream configuration", e)
+                return retryOrFail()
+            }
             analysis = stream
             val uses = mutableListOf<UseCase>(stream)
             if (preview != null) {
@@ -194,7 +219,6 @@ class FaceAuthServiceController(
             stream.setAnalyzer(FaceRuntime.worker) { image ->
                 try {
                     if (running && id == binding && !finished) {
-                        lastFrame = SystemClock.elapsedRealtime()
                         if (preview == null || previewReady) process(image, id)
                     }
                 } catch (e: Exception) {
@@ -214,10 +238,17 @@ class FaceAuthServiceController(
         }
 
         private fun process(frame: ImageProxy, id: Int) {
+            val timestamp = frame.imageInfo.timestamp
+            if (!CameraPolicy.currentFrame(timestamp, lastCaptureNanos,
+                    SystemClock.elapsedRealtimeNanos(), profile.realtime)) return
+            lastCaptureNanos = timestamp
+            val at = SystemClock.elapsedRealtime()
+            lastFrame = at
             if (!reportedFrame) {
                 reportedFrame = true
-                val at = SystemClock.elapsedRealtime()
-                main.post { if (running && id == binding) cb.onFirstFrame(at) }
+                val mode = "دقة التحليل الفعلية  ${frame.width} × ${frame.height}" +
+                    if (retried) " • إعدادات احتياطية" else ""
+                main.post { if (running && id == binding) cb.onFirstFrame(at, mode) }
             }
             val engine = FaceRuntime.engine(app)
             if (!prepared) {
@@ -242,10 +273,6 @@ class FaceAuthServiceController(
                 }
                 prepared = true
             }
-            // Do not count one camera exposure twice, even on slow analysis threads.
-            val timestamp = frame.imageInfo.timestamp
-            if (timestamp <= lastCaptureNanos) return
-            lastCaptureNanos = timestamp
             val w = frame.width
             val h = frame.height
             val area = w * h
@@ -266,8 +293,14 @@ class FaceAuthServiceController(
                 if (preview != null) Util.setFaceUnlockAvailable(app)
                 main.post {
                     if (running && id == binding) {
-                        stop()
-                        cb.onAuthed(verifiedAt)
+                        // Dispatch once before synchronous CameraX teardown. finished
+                        // already prevents any further frames from being accepted.
+                        if (preview == null && feedback != null) {
+                            try { cb.onAuthed(verifiedAt) } finally { stop() }
+                        } else {
+                            stop()
+                            cb.onAuthed(verifiedAt)
+                        }
                     }
                 }
             } else if (preview != null && SmartFaceEngine.currentEnrollError) {
