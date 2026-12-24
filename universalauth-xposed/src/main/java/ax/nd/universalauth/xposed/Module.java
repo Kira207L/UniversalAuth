@@ -19,6 +19,7 @@ import java.util.Objects;
 import ax.nd.universalauth.xposed.common.XposedConstants;
 import ax.nd.universalauth.xposed.common.UnlockPolicy;
 import ax.nd.universalauth.xposed.common.LockInterval;
+import ax.nd.universalauth.xposed.common.SwipeWindow;
 import ax.nd.universalauth.xposed.common.DeviceLockEvents;
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -174,6 +175,7 @@ public class Module implements IXposedHookLoadPackage {
         // Track elapsed time only while locked. The app also persists its boot-bound
         // interval and verifies the last device credential after expiry.
         if (keyguard.isDeviceLocked()) interval.foundLocked(SystemClock.elapsedRealtime());
+        KeyguardSwipeObserver swipe = new KeyguardSwipeObserver();
         android.content.IntentFilter screens = new android.content.IntentFilter(Intent.ACTION_USER_PRESENT);
         screens.addAction(Intent.ACTION_SCREEN_OFF);
         screens.addAction(Intent.ACTION_SCREEN_ON);
@@ -182,8 +184,10 @@ public class Module implements IXposedHookLoadPackage {
                 long now = SystemClock.elapsedRealtime();
                 boolean locked = keyguard.isDeviceLocked();
                 if (Intent.ACTION_SCREEN_OFF.equals(event.getAction())) {
+                    swipe.clear();
                     interval.screenOff(now, locked);
                 } else if (Intent.ACTION_USER_PRESENT.equals(event.getAction())) {
+                    swipe.clear();
                     if (!locked) interval.unlocked(now, -1, false);
                     else {
                         // AOSP may publish USER_PRESENT before the binder snapshot changes.
@@ -215,6 +219,7 @@ public class Module implements IXposedHookLoadPackage {
                         .setPackage("ax.nd.faceunlock")
                         .putExtra(XposedConstants.EXTRA_LOCKED_AT, interval.lockedAt()));
             } else {
+                swipe.clear();
                 interval.unlocked(now, -1, false);
             }
         });
@@ -227,8 +232,12 @@ public class Module implements IXposedHookLoadPackage {
                 long issued = intent.getLongExtra(XposedConstants.EXTRA_ISSUED, -1L);
                 long now = SystemClock.elapsedRealtime();
                 long verified = intent.getLongExtra(XposedConstants.EXTRA_VERIFIED, -1L);
-                if (!UnlockPolicy.fresh(verified, issued, now, lastIssued)
-                        || !intent.getBooleanExtra(EXTRA_BYPASS_KEYGUARD, false)
+                boolean waiting = XposedConstants.ACTION_WAIT_FOR_SWIPE.equals(intent.getAction());
+                boolean confirming = XposedConstants.ACTION_CONFIRM_SWIPE.equals(intent.getAction());
+                if (confirming) {
+                    if (!swipe.consume(verified, issued, now, user)) return false;
+                } else if (!UnlockPolicy.fresh(verified, issued, now, lastIssued)) return false;
+                if (waiting == intent.getBooleanExtra(EXTRA_BYPASS_KEYGUARD, false)
                         || !context.getSystemService(android.os.UserManager.class).isUserUnlocked()
                         || !keyguard.isDeviceSecure()
                         || intent.getIntExtra(XposedConstants.EXTRA_USER, -1) != user
@@ -238,6 +247,14 @@ public class Module implements IXposedHookLoadPackage {
                 if (interval.expired(now)) return false;
                 Object allowed = XposedHelpers.callMethod(kum, "isUnlockingWithBiometricAllowed", false);
                 if (!Boolean.TRUE.equals(allowed)) return false;
+                if (waiting) {
+                    android.os.ResultReceiver callback = intent.getParcelableExtra(XposedConstants.EXTRA_SWIPE_CALLBACK);
+                    if (callback == null) return false;
+                    lastIssued = issued;
+                    swipe.watch(statusBar, new SwipeWindow(verified, issued, user), callback);
+                    return true;
+                }
+                swipe.clear();
                 lastIssued = issued;
                 hookStatusBarBiometricUnlock(classLoader, statusBar, statusBarClass).unlock(intent);
             } catch (Throwable error) {

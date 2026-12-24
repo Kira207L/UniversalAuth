@@ -1,6 +1,9 @@
 package ax.nd.faceunlock.overlay
 
 import android.content.Context
+import android.os.SystemClock
+import ax.nd.universalauth.xposed.common.SwipeWindow
+import android.view.MotionEvent
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -66,9 +69,9 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     // ── النوابض (كلها مُطبَّعة 0..1) ──
     private val edgeMotion = BezelMotion()
     private val engage = Spring(0.28f, 1.0f, 0f)      // تشديد أقواس الوجه عند اكتشافه
-    private val lockMorph = Spring(0.22f, 0.83f, 0f)   // وجه → قفل
-    private val lift = Spring(0.20f, 0.72f, 0f)       // رفع ذراع القفل (ارتداد "نقرة" الإغلاق)
-    private val swing = Spring(0.22f, 0.78f, 0f)      // تأرجح الفتح
+    private val lockMorph = Spring(0.30f, 0.83f, 0f)   // وجه → قفل
+    private val lift = Spring(0.26f, 0.66f, 0f)       // رفع ذراع القفل (ارتداد "نقرة" الإغلاق)
+    private val swing = Spring(0.34f, 0.76f, 0f)      // تأرجح الفتح
     private val pulse = Spring(0.50f, 1.0f, 0f)       // نبضة النجاح
     private val fill = Spring(0.13f, 1.0f, 0f)        // إضاءة الشاشة
     private val glide = Spring(0.24f, 0.7f, 0f)       // انزلاق الرفض نحو الحافة
@@ -86,6 +89,7 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     private var anchor: CapsuleGeometry.Anchor? = null
     private var fillStrength = 0.9f
 
+    private var waitingSince = 0L
     private var onOpenDrawn: (() -> Unit)? = null
     private var clock = 0f
     private val events = ArrayList<Event>()
@@ -156,12 +160,18 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     private var lastFrameNanos = 0L
     var largestGapNanos = 0L
         private set
+    var openingGapNanos = 0L
+        private set
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             if (!running) return
             // Avoid a frozen first frame and a large jump if the first camera bind
             // briefly blocks main. Integrate delayed events in display-sized steps.
-            if (lastFrameNanos != 0L) largestGapNanos = maxOf(largestGapNanos, frameTimeNanos - lastFrameNanos)
+            if (lastFrameNanos != 0L) {
+                val gap = frameTimeNanos - lastFrameNanos
+                largestGapNanos = maxOf(largestGapNanos, gap)
+                if (phase == Phase.SUCCESS) openingGapNanos = maxOf(openingGapNanos, gap)
+            }
             var elapsed = if (lastFrameNanos == 0L) 1f / 120f
             else ((frameTimeNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, .048f)
             lastFrameNanos = frameTimeNanos
@@ -193,6 +203,7 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
 
     /** @param edgeMode auto | top | right | bottom | left */
     fun configure(edgeMode: String, capsuleEnabled: Boolean, surfaceRotation: Int, fillStrength: Float, compactEdge: Int = -1) {
+        if (this.compactEdge != compactEdge) pointer = -1
         this.compactEdge = compactEdge
         this.edgeMode = edgeMode
         this.capsuleEnabled = capsuleEnabled
@@ -221,10 +232,6 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
             stretch.kick(3f)
         }
         if (!engaged || confidence >= .7f) blinkPrompt = engaged && confidence == .7f
-        if (phase == Phase.SCANNING) {
-            if (confidence >= .95f) lockMorph.setTarget(.78f)
-            else if (!engaged || confidence == .7f) lockMorph.setTarget(0f)
-        }
         engage.setTarget(if (engaged) 1f else 0f)
         ensureRunning()
     }
@@ -254,10 +261,58 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
         ensureRunning()
     }
 
-    // Form the closed lock while waiting for the system.
-    // Only playSuccess, after confirmed dismissal, can open the shackle.
-    fun prepareLock() {
+    private var onSwipe: (() -> Unit)? = null
+    private var pointer = -1
+    private var downX = 0f
+    private var downY = 0f
+
+    // Only compact windows may receive touches. No raw input from the
+    // lockscreen, navigation bar or full-screen fill-light surface.
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        val action = onSwipe ?: return false
+        if (compactEdge < 0 || waitingSince <= 0L ||
+            SwipeWindow.remaining(waitingSince, SystemClock.elapsedRealtime()) == 0L) return false
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            val horizontal = compactEdge == CapsuleGeometry.EDGE_TOP || compactEdge == CapsuleGeometry.EDGE_BOTTOM
+            val along = if (horizontal) event.x - width * .5f else event.y - height * .5f
+            val depth = when (compactEdge) {
+                CapsuleGeometry.EDGE_TOP -> event.y
+                CapsuleGeometry.EDGE_BOTTOM -> height - event.y
+                CapsuleGeometry.EDGE_LEFT -> event.x
+                else -> width - event.x
+            }
+            if (kotlin.math.abs(along) > 40f * density || depth > 32f * density) return false
+            pointer = event.getPointerId(0)
+            downX = event.rawX
+            downY = event.rawY
+            return true
+        }
+        if (event.pointerCount != 1 || pointer != event.getPointerId(0) ||
+            event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            pointer = -1
+            return false
+        }
+        if (event.actionMasked == MotionEvent.ACTION_UP) {
+            pointer = -1
+            if (CapsuleSwipe.inward(compactEdge, (event.rawX - downX) / density,
+                    (event.rawY - downY) / density, event.eventTime - event.downTime)) {
+                post { if (onSwipe === action) action() }
+            }
+        }
+        return true
+    }
+
+    fun stopWaiting() {
+        pointer = -1
+        onSwipe = null
+        waitingSince = 0L
+    }
+
+    fun prepareLock(swipeStart: Long, swipe: () -> Unit) {
         if (phase != Phase.SCANNING || !capsuleEnabled || retracting) return
+        waitingSince = swipeStart
+        filterTouchesWhenObscured = true
+        onSwipe = swipe
         engage.setTarget(0f)
         lockMorph.setTarget(1f)
         lockMorph.kick(3.2f)
@@ -266,25 +321,32 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     }
 
     /** نجاح: يتحول الوجه إلى قفل يُفتح بنبضة، ثم تعود الكبسولة إلى الكاميرا وتُستدعى onFinished. */
-    fun playSuccess(systemMs: Long, drawn: () -> Unit, onFinished: () -> Unit) {
+    fun playOpening(drawn: () -> Unit, onFinished: () -> Unit) {
         if (phase == Phase.SUCCESS || phase == Phase.RETRACT) return
         events.clear()
+        stopWaiting()
         onOpenDrawn = drawn
         phase = Phase.SUCCESS
         glide.setTarget(0f)
         engage.setTarget(0f)
         fill.setTarget(0f)
-        val progress = UnlockMotion.confirm(lockMorph, lift, swing, systemMs)
-        // This may run inside a Choreographer callback after the animation step.
-        // Invalidate now so the current traversal can include the open shackle.
-        invalidate()
+        // Original spring curves. Direct mode goes from face to opening lock
+        // in one movement, without pausing on a pre-formed padlock.
+        if (lockMorph.target() != 1f) {
+            lockMorph.setTarget(1f)
+            lockMorph.kick(3.2f)
+        }
+        lift.setTarget(.41f)
+        lift.kick(3f)
+        swing.setTarget(1f)
+        swing.kick(3.5f)
         pulse.setTarget(1f)
         stretch.kick(4f)
-        schedule(.125f - progress) {
+        schedule(.165f) {
             lift.setTarget(.26f)
             stretch.kick(-2f)
         }
-        schedule(.225f - progress) { retract(onFinished) }
+        schedule(.32f) { retract(onFinished) }
         ensureRunning()
     }
 
@@ -292,6 +354,7 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     fun retract(onFinished: () -> Unit) {
         if (retracting) return
         retracting = true
+        stopWaiting()
         phase = Phase.RETRACT
         retractStartClock = clock
         edgeMotion.retract()
@@ -303,6 +366,7 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
 
     fun stopAnimations() {
         onOpenDrawn = null
+        stopWaiting()
         running = false
         lastFrameNanos = 0L
         events.clear()
@@ -457,7 +521,10 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
         val p = edgeMotion.depth()
         if (p <= 0.002f) return
 
-        val breath = sin(clock * 3.9f) * .012f + sin(clock * 6.3f) * .006f
+        val remaining = if (waitingSince == 0L) 0f else
+            SwipeWindow.remaining(waitingSince, SystemClock.elapsedRealtime()).toFloat() / SwipeWindow.DURATION_MS
+        val wave = if (remaining > 0f) sin((1f - remaining) * 10f * PI).toFloat() else 0f
+        val breath = sin(clock * 3.9f) * .012f + sin(clock * 6.3f) * .006f + wave * .045f
         val deformation = (breath + stretch.get() * .38f - glide.get() * .05f) * p
         CapsuleGeometry.layout(geo, p, edgeMotion.spread(), a.holeLen, a.holeDepth, density)
         geo.depth += deformation * 28f * density
@@ -503,12 +570,18 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
             canvas.rotate(-theta)
             canvas.translate(shake.get() * 4f * density, 0f)
             canvas.rotate(shake.get() * 10f + (1f - morph) * sin(clock * 2.6f) * 3f)
-            val radius = geo.glyphR * (1f + stretch.get() * .35f + morph * .17f)
+            val radius = geo.glyphR * (1f + stretch.get() * .35f + morph * .17f + wave * .055f)
             canvas.scale(radius, radius)
             drawFaceGlyph(canvas, contentAlpha * (1f - morph), morph)
             drawLockGlyph(canvas, contentAlpha * morph, morph)
             canvas.restore()
 
+            if (remaining > 0f) {
+                val r = geo.glyphR * 1.23f
+                ringPaint.alpha = (contentAlpha * (178f + 44f * wave)).toInt().coerceIn(0, 255)
+                canvas.drawArc(geo.glyphU - r, geo.glyphV - r, geo.glyphU + r, geo.glyphV + r,
+                    -90f - theta, 360f * remaining, false, ringPaint)
+            }
             if (phase == Phase.SUCCESS && swing.get() > 0f && morph > .01f) {
                 onOpenDrawn?.invoke()
                 onOpenDrawn = null

@@ -393,8 +393,8 @@ class MainActivity : AppCompatActivity() {
         val lockBehaviorGroup = createInsetGroup()
 
         lockBehaviorGroup.addView(createSysToggleRow(
-            title = "فتح الجهاز مباشرةً بوجه Astra",
-            subtitle = "عند إيقافه يتولى أندرويد وحده التحقق والسحب. لن يبدأ مسح Astra على شاشة القفل. قد يطلب النظام رمز الجهاز",
+            title = "الدخول مباشرة بعد التعرّف",
+            subtitle = "عند إيقافه يستمر التعرّف. اسحب شاشة القفل خلال ٥ ثوانٍ. إذا لم يستجب الروم، اسحب كبسولة العدّاد نحو وسط الشاشة. يبقى الجهاز مقفلًا حتى السحب",
             initialVal = sysPrefs.bypassKeyguard,
             onChanged = {
                 sysPrefs.bypassKeyguard = it
@@ -726,15 +726,15 @@ class MainActivity : AppCompatActivity() {
         val isEnrolled = Util.isFaceUnlockEnrolled(this)
         val dotDrawable = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(if (isEnrolled && sysPrefs.bypassKeyguard) appleGreen else textSecondary)
+            setColor(if (isEnrolled) appleGreen else textSecondary)
         }
         statusDot.background = dotDrawable
 
         if (isEnrolled) {
-            statusTitle.text = if (sysPrefs.bypassKeyguard) "التعرّف على الوجه مُفعّل" else "شاشة القفل بإدارة أندرويد"
-            statusSubtitle.text = if (sysPrefs.bypassKeyguard) "بيانات الوجه محفوظة محليًا ومشفّرة"
-                else "مسح Astra متوقف. فعّل الفتح المباشر لاستخدام الوجه المسجّل"
-            if (sysPrefs.bypassKeyguard && LockscreenFaceAuthService.awaitingCredential() != null) {
+            statusTitle.text = "التعرّف على الوجه مُفعّل"
+            statusSubtitle.text = if (sysPrefs.bypassKeyguard) "دخول مباشر بعد التعرّف"
+                else "اسحب للفتح خلال ٥ ثوانٍ من التعرّف"
+            if (LockscreenFaceAuthService.awaitingCredential() != null) {
                 statusTitle.text = "فتح الوجه متوقف مؤقتًا"
                 statusSubtitle.text = "أكّد رمز الجهاز من «زمن التعرّف» لاستئناف المسح"
                 dotDrawable.setColor(textSecondary)

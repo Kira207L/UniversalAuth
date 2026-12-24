@@ -8,6 +8,9 @@ object WakeReport {
     private var camera = -1L
     private var match = -1L
     private var sent = -1L
+    private var accepted = -1L
+    private var swipeSupport = ""
+    private var gesture = ""
     private var confirmed = -1L
     private var drawn = -1L
     private var cameraMode = ""
@@ -16,6 +19,7 @@ object WakeReport {
     private var stage = ""
     private var exposure = false
     private var largestFrameGap = -1L
+    private var largestOpeningGap = -1L
     private var result = "لا توجد محاولة منذ تشغيل الخدمة"
 
     fun start() {
@@ -23,6 +27,9 @@ object WakeReport {
         camera = -1
         match = -1
         sent = -1
+        accepted = -1
+        swipeSupport = ""
+        gesture = ""
         confirmed = -1
         drawn = -1L
         cameraMode = ""
@@ -31,6 +38,7 @@ object WakeReport {
         stage = ""
         exposure = false
         largestFrameGap = -1
+        largestOpeningGap = -1
         result = "في انتظار جاهزية القفل"
     }
 
@@ -47,12 +55,22 @@ object WakeReport {
     fun meteringRequested() { exposure = true }
     fun openDrawn() { drawn = SystemClock.elapsedRealtime() }
     fun matched(at: Long) { match = at }
+    fun accepted(at: Long) { accepted = at }
+    fun swipeSupport(available: Boolean) {
+        swipeSupport = if (available) "إشارة السحب في النظام متاحة" else "إشارة السحب في النظام غير متاحة"
+    }
+    fun swiped(native: Boolean) {
+        gesture = if (native) "رصد النظام سحب شاشة القفل" else "تأكيد بالسحب من الكبسولة"
+    }
     fun requested(at: Long) { sent = at }
     fun dismissed() {
         confirmed = SystemClock.elapsedRealtime()
         result = "أكّد النظام فتح الجهاز"
     }
-    fun frameGap(nanos: Long) { largestFrameGap = maxOf(largestFrameGap, nanos) }
+    fun frameGap(nanos: Long, opening: Long) {
+        largestFrameGap = maxOf(largestFrameGap, nanos)
+        largestOpeningGap = maxOf(largestOpeningGap, opening)
+    }
 
     fun describe() = buildString {
         append(result)
@@ -66,8 +84,17 @@ object WakeReport {
         if (stage.isNotEmpty() && match < 0) append("\nآخر مرحلة  ").append(stage)
         interval("من إشارة الإيقاظ إلى أول صورة", started, camera)
         interval("من أول صورة إلى المطابقة", camera, match)
+        if (swipeSupport.isNotEmpty()) append("\n").append(swipeSupport)
+        if (gesture.isNotEmpty()) {
+            append("\n").append(gesture)
+            interval("انتظار السحب بعد المطابقة", match, sent)
+        }
+        interval("من طلب الفتح إلى قبول واجهة النظام", sent, accepted)
+        interval("من قبول الطلب إلى أول رسم للفتح", accepted, drawn)
         interval("من طلب الفتح إلى تأكيد النظام", sent, confirmed)
-        interval("من تأكيد الفتح إلى أول رسم لحركة القفل", confirmed, drawn)
+        if (drawn >= 0 && confirmed >= 0 && drawn < confirmed)
+            interval("تقدّم بدء الحركة على التأكيد النهائي", drawn, confirmed)
+        if (largestOpeningGap > 0) interval("أطول فاصل أثناء حركة الفتح", 0, largestOpeningGap / 1_000_000)
         if (largestFrameGap > 0) interval("أطول فاصل بين تحديثات الحركة", 0, largestFrameGap / 1_000_000)
         append("\n\nالقياسات تخص آخر إيقاظ خلال تشغيل الخدمة. لا تُحفظ صور أو سجلات للمحاولات هنا.")
     }

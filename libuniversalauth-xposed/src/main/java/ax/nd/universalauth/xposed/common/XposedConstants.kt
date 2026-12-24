@@ -5,6 +5,13 @@ object XposedConstants {
     const val EXTRA_LOCKED_AT = "ax.nd.universalauth.locked-at"
     const val EXTRA_ISSUED = "ax.nd.universalauth.issued"
     const val EXTRA_USER = "ax.nd.universalauth.user"
+    // Separate actions ensure an older module cannot mistake a wait for an immediate unlock.
+    const val ACTION_WAIT_FOR_SWIPE = "ax.nd.universalauth.wait-swipe"
+    const val ACTION_CONFIRM_SWIPE = "ax.nd.universalauth.confirm-swipe"
+    const val EXTRA_SWIPE_CALLBACK = "ax.nd.universalauth.swipe-callback"
+    const val SWIPE_LISTENING = 1
+    const val SWIPE_UNAVAILABLE = 2
+    const val SWIPE_OBSERVED = 3
     const val ACTION_UNLOCK_DEVICE = "ax.nd.universalauth.unlock-device"
     const val EXTRA_UNLOCK_MODE = "ax.nd.universalauth.unlock-device.unlock-mode"
     const val EXTRA_BYPASS_KEYGUARD = "ax.nd.universalauth.unlock-device.bypass-keyguard"

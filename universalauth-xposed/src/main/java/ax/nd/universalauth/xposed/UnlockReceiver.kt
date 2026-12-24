@@ -7,6 +7,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.util.Log
 import ax.nd.universalauth.xposed.common.XposedConstants.ACTION_UNLOCK_DEVICE
+import ax.nd.universalauth.xposed.common.XposedConstants.ACTION_WAIT_FOR_SWIPE
+import ax.nd.universalauth.xposed.common.XposedConstants.ACTION_CONFIRM_SWIPE
 import ax.nd.universalauth.xposed.common.XposedConstants.PERMISSION_UNLOCK_DEVICE
 import de.robv.android.xposed.XposedHelpers
 
@@ -15,9 +17,13 @@ object UnlockReceiver {
     private val ATTACH_KEY = "${UnlockReceiver::class.qualifiedName}.attach-key"
 
     fun setup(context: Context, attachTo: Any, exec: (intent: Intent) -> Boolean): BroadcastReceiver {
+        val intentFilter = IntentFilter(ACTION_UNLOCK_DEVICE).apply {
+            addAction(ACTION_WAIT_FOR_SWIPE)
+            addAction(ACTION_CONFIRM_SWIPE)
+        }
         val unlockReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
-                if (intent.action != ACTION_UNLOCK_DEVICE || !isOrderedBroadcast) return
+                if (!isOrderedBroadcast || !intentFilter.hasAction(intent.action)) return
                 try {
                     if (exec(intent)) resultCode = android.app.Activity.RESULT_OK
                 } catch (throwable: Throwable) {
@@ -27,7 +33,6 @@ object UnlockReceiver {
         }
 
         // Register broadcastReceiver for IPC
-        val intentFilter = IntentFilter(ACTION_UNLOCK_DEVICE)
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             context.registerReceiver(unlockReceiver, intentFilter, PERMISSION_UNLOCK_DEVICE, null, RECEIVER_EXPORTED)
         } else {

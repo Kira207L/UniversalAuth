@@ -843,7 +843,6 @@ class SmartFaceEngine(context: Context) {
         val outcome = session.onGoodFrame(now, embedding, depth3D.nosePlaneRatio, profile, borderline)
         if (outcome == VerifySession.Outcome.NEED_MORE) {
             diagStreak = session.goodStreak()
-            if (diagStreak > 0) feedbackListener?.onScanningState(true, .95f)
             diagStage = "إطار ${session.goodStreak()}/${session.requiredFrames()}"
             return CODE_KEEP_STILL
         }

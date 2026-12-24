@@ -4,20 +4,36 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class UnlockMotionTest {
-    @Test public void openingIsVisibleAtConfirmationWithoutAnExtraFrame() {
-        for (int wait : new int[]{0, 16, 65, 130, 300, 1500}) {
-            Spring morph = new Spring(.22f,.83f,0);
-            Spring swing = new Spring(.22f,.78f,0);
-            Spring lift = new Spring(.20f,.72f,0);
-            morph.setTarget(.78f);
-            for (int i=0; i<10; i++) morph.step(1f/60);
-            assertEquals(0f,swing.get(),0);
-            assertEquals(0f,lift.get(),0);
-            float progress = UnlockMotion.confirm(morph,lift,swing,wait);
-            assertTrue(morph.get()>.80f);
-            assertTrue(swing.get()>.4f && swing.get()<1.1f);
-            assertTrue(lift.get()>.15f && lift.get()<.5f);
-            assertTrue(progress>=.048f && progress<=.108f);
+    @Test public void legacySpringsMoveTogetherFromTheFirstFrameWithoutFastForward() {
+        for (int fps : new int[]{60, 90, 120}) {
+            Spring morph = new Spring(.30f, .83f, 0);
+            Spring swing = new Spring(.34f, .76f, 0);
+            Spring lift = new Spring(.26f, .66f, 0);
+            morph.setTarget(1); morph.kick(3.2f);
+            lift.setTarget(.41f); lift.kick(3);
+            swing.setTarget(1); swing.kick(3.5f);
+            for (int n=0; n<fps/4; n++) {
+                morph.step(1f/fps); lift.step(1f/fps); swing.step(1f/fps);
+                if (n==0) {
+                    assertTrue(swing.get() > 0 && swing.get() < .2f);
+                    assertTrue(morph.get() > 0 && morph.get() < .2f);
+                    assertTrue(lift.get() > 0 && lift.get() < .2f);
+                }
+            }
+            assertTrue(swing.get()>.94f);
         }
+    }
+
+    @Test public void onlyInwardSwipeOnTheVisibleCapsuleConfirms() {
+        assertTrue(CapsuleSwipe.inward(0,3,52,100));
+        assertTrue(CapsuleSwipe.inward(1,-50,0,120));
+        assertTrue(CapsuleSwipe.inward(2,4,-45,80));
+        assertTrue(CapsuleSwipe.inward(3,48,3,90));
+        assertFalse(CapsuleSwipe.inward(0,0,0,160));
+        assertFalse(CapsuleSwipe.inward(0,12,-52,200));
+        assertFalse(CapsuleSwipe.inward(1,-42,44,140));
+        assertFalse(CapsuleSwipe.inward(1,-100,2,1));
+        assertFalse(CapsuleSwipe.inward(2,1,-90,1900));
+        assertFalse(CapsuleSwipe.inward(-1,50,5,100));
     }
 }

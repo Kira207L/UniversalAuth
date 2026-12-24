@@ -1,6 +1,5 @@
 import ax.nd.faceunlock.overlay.CapsuleGeometry;
 import ax.nd.faceunlock.overlay.Spring;
-import ax.nd.faceunlock.overlay.UnlockMotion;
 import ax.nd.faceunlock.overlay.BezelMotion;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
@@ -12,30 +11,28 @@ public final class MotionPreview {
     public static void main(String[] args) throws Exception {
         for (boolean success : new boolean[]{true, false}) {
             BezelMotion edge = new BezelMotion();
-            Spring morph = new Spring(.22f, .83f, 0);
-            Spring lift = new Spring(.20f, .72f, 0);
-            Spring turn = new Spring(.22f, .78f, 0);
+            Spring morph = new Spring(.30f, .83f, 0);
+            Spring lift = new Spring(.26f, .66f, 0);
+            Spring turn = new Spring(.34f, .76f, 0);
             Spring pulse = new Spring(.50f, 1, 0);
             Spring stretch = new Spring(.27f, .49f, 0);
             Spring shake = new Spring(.115f, .11f, 0);
             Spring[] springs = {morph, lift, turn, pulse, stretch, shake};
             BufferedImage image = new BufferedImage(1080, 480, BufferedImage.TYPE_3BYTE_BGR);
-            int retract = success ? 76 : 100;
+            int retract = success ? 82 : 100;
             for (int i = 0; i < 162; ++i) {
                 if (i == 5) edge.show();
-                if (success && i == 54) morph.setTarget(.78f);
                 if (i == 62) {
                     morph.setTarget(1);
-                    if (success) { morph.kick(3.2f); stretch.kick(-2); }
+                    if (success) morph.kick(3.2f);
                     else lift.setTarget(.10f);
                 }
                 if (success) {
-                    if (i == 67) {
-                        UnlockMotion.confirm(morph, lift, turn, 83);
-                        stretch.kick(4);
-                        pulse.setTarget(1);
+                    if (i == 62) {
+                        lift.setTarget(.41f); lift.kick(3); stretch.kick(4);
+                        turn.setTarget(1); turn.kick(3.5f); pulse.setTarget(1);
                     }
-                    if (i == 70) { lift.setTarget(.26f); stretch.kick(-2); }
+                    if (i == 72) { lift.setTarget(.26f); stretch.kick(-2); }
                 } else {
                     if (i == 73) { shake.kick(65); stretch.kick(-7); }
                     if (i == 78) lift.setTarget(0);

@@ -9,9 +9,13 @@ public final class Dismissal {
 
     public Dismissal(long issued) { this.issued = issued; }
 
-    public long elapsed(long now) { return Math.max(0L, now - issued); }
-
-    public void acknowledge() { if (!finished) acknowledged = true; }
+    /** Start the visual transition once on a positive SystemUI reply.
+     * Feedback and the idle clock still require CONFIRMED from check(). */
+    public boolean beginTransition(long now, boolean interactive) {
+        if (finished || acknowledged || !interactive || now < issued || now - issued >= 2000) return false;
+        acknowledged = true;
+        return true;
+    }
     public void cancel() { finished = true; }
 
     public Outcome check(long now, boolean interactive, boolean deviceLocked) {
