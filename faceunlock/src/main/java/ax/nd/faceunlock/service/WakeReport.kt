@@ -56,12 +56,20 @@ object WakeReport {
     fun openDrawn() { drawn = SystemClock.elapsedRealtime() }
     fun matched(at: Long) { match = at }
     fun accepted(at: Long) { accepted = at }
-    fun swipeListening() { swipeSupport = "إشارة السحب في النظام متاحة" }
+    fun swipeListening(native: Boolean, control: Boolean) {
+        swipeSupport = when {
+            native && control -> "استماع لحركة النظام مع زر السحب"
+            control -> "زر السحب متاح. إشارة النظام غير متاحة"
+            else -> "استماع لحركة النظام فقط"
+        }
+    }
     fun swipeUnavailable(reason: String) {
         swipeSupport = "تعذّر الفتح بالسحب. $reason"
         result = swipeSupport
     }
-    fun swiped() { gesture = "رصد النظام سحب شاشة القفل" }
+    fun swiped(control: Boolean) {
+        gesture = if (control) "تأكّد السحب من زر Astra" else "رصد النظام سحب شاشة القفل"
+    }
     fun requested(at: Long) { sent = at }
     fun dismissed() {
         confirmed = SystemClock.elapsedRealtime()

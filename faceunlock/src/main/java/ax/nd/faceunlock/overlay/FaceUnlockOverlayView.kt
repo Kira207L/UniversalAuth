@@ -29,7 +29,7 @@ import kotlin.math.sin
  *
  * يجب استدعاء كل الدوال العامة من خيط الواجهة.
  */
-class FaceUnlockOverlayView(context: Context) : View(context) {
+class FaceUnlockOverlayView(context: Context, motionStyle: Int = UnlockMotion.CLASSIC) : View(context) {
 
     private class PathAdapter : PathSink {
         val path = Path()
@@ -68,7 +68,7 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     // ── النوابض (كلها مُطبَّعة 0..1) ──
     private val edgeMotion = BezelMotion()
     private val engage = Spring(0.28f, 1.0f, 0f)      // تشديد أقواس الوجه عند اكتشافه
-    private val opening = UnlockMotion()
+    private val opening = UnlockMotion(motionStyle)
     private val lockMorph = opening.morph
     private val lift = opening.lift
     private val swing = opening.turn
@@ -263,7 +263,7 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     private var swipeUnavailable = false
     private var afterOpening: (() -> Unit)? = null
 
-    fun prepareLock(verified: Long) {
+    fun prepareLock(verified: Long = 0L) {
         if (phase != Phase.SCANNING || !capsuleEnabled || retracting) return
         waitingSince = verified
         engage.setTarget(0f)

@@ -253,7 +253,17 @@ public class Module implements IXposedHookLoadPackage {
                             : intent.getParcelableExtra(XposedConstants.EXTRA_SWIPE_CALLBACK);
                     if (callback == null) return false;
                     lastIssued = issued;
-                    swipe.watch(statusBar, new SwipeWindow(verified, issued, user), callback);
+                    int controlUid = -1;
+                    if (intent.getBooleanExtra(XposedConstants.EXTRA_SWIPE_CONTROL, false)) {
+                        try {
+                            int uid = context.getPackageManager().getPackageUid("ax.nd.faceunlock", 0);
+                            if (uid == intent.getIntExtra(XposedConstants.EXTRA_CONTROL_UID, -1))
+                                controlUid = uid;
+                        } catch (android.content.pm.PackageManager.NameNotFoundException | SecurityException ignored) {
+                            // Retain the native swipe only when we cannot establish the app UID.
+                        }
+                    }
+                    swipe.watch(statusBar, new SwipeWindow(verified, issued, user), callback, controlUid);
                     return true;
                 }
                 swipe.clear();

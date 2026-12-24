@@ -1,6 +1,8 @@
 package ax.nd.universalauth.xposed;
 
+import android.os.Bundle;
 import android.os.Handler;
+import android.os.Messenger;
 import android.os.Looper;
 import android.os.ResultReceiver;
 import android.os.SystemClock;
@@ -23,24 +25,29 @@ final class KeyguardSwipeObserver {
     private SwipeWindow window;
     private long observedAt = -1;
     private Runnable detach;
+    private Runnable poll;
+    private Bundle control;
 
     void clear() {
         main.removeCallbacks(expiry);
         if (window != null) window.cancel();
         window = null;
+        control = null;
         observedAt = -1;
         removeListener();
     }
 
     private void removeListener() {
+        if (poll != null) main.removeCallbacks(poll);
+        poll = null;
         Runnable remove = detach;
         detach = null;
         if (remove != null) main.post(remove);
     }
 
     boolean consume(long verified, long issued, long now, int user) {
-        // The app cannot confirm on its own. We must also have seen the
-        // current gesture on the visible system keyguard in this same window.
+        // A confirmation broadcast alone is never sufficient. The gesture
+        // also has to arrive on this particular match's observation channel.
         boolean result = observedAt >= 0 && issued >= observedAt && window != null
                 && window.consume(verified, issued, now, user);
         clear();
@@ -61,39 +68,71 @@ final class KeyguardSwipeObserver {
         throw new NoSuchMethodException(name);
     }
 
-    void watch(Object statusBar, SwipeWindow request, ResultReceiver result) {
+    private void observed(SwipeWindow request, ResultReceiver result, int kind) {
+        if (window != request || observedAt >= 0) return;
+        long now = SystemClock.elapsedRealtime();
+        if (SwipeWindow.remaining(request.verifiedAt, now) == 0) { clear(); return; }
+        observedAt = now;
+        control = null;
+        removeListener();
+        result.send(kind, null);
+    }
+
+    private void unsupported(SwipeWindow request, ResultReceiver result) {
+        if (window != request || observedAt >= 0) return;
+        removeListener();
+        if (control != null) {
+            result.send(XposedConstants.SWIPE_CONTROL_ONLY, control);
+        } else {
+            clear();
+            result.send(XposedConstants.SWIPE_UNAVAILABLE, null);
+        }
+    }
+
+    void watch(Object statusBar, SwipeWindow request, ResultReceiver result, int appUid) {
         clear();
         window = request;
         main.postDelayed(expiry, SwipeWindow.remaining(request.verifiedAt, SystemClock.elapsedRealtime()));
+        // A private Binder endpoint is returned only to the approved, signed app.
+        // A previous wake's endpoint cannot act on a replacement session.
+        if (appUid >= 0) {
+            Messenger channel = new Messenger(new Handler(main.getLooper(), message -> {
+                if (message.sendingUid == appUid && message.what == XposedConstants.SWIPE_CONTROL_UP)
+                    observed(request, result, XposedConstants.SWIPE_CONTROL_OBSERVED);
+                return true;
+            }));
+            control = new Bundle();
+            control.putParcelable(XposedConstants.EXTRA_SWIPE_CONTROL, channel);
+        }
         try {
             Object controller = field(statusBar, "mKeyguardStateController");
-            if (controller == null) {
+            if (controller == null)
                 controller = field(field(statusBar, "mBiometricUnlockController"), "mKeyguardStateController");
-            }
+            if (controller == null)
+                controller = field(field(statusBar, "mKeyguardUpdateMonitor"), "mKeyguardStateController");
             subscribe(controller, request, result);
-            if (detach != null) result.send(XposedConstants.SWIPE_LISTENING, null);
-        } catch (Throwable unsupported) {
-            // Incompatible ROM. No input interception or alternative trust path.
-            clear();
-            result.send(XposedConstants.SWIPE_UNAVAILABLE, null);
+            if (poll != null) result.send(XposedConstants.SWIPE_LISTENING, control);
+        } catch (Throwable unavailable) {
+            unsupported(request, result);
         }
     }
 
     private void subscribe(Object controller, SwipeWindow request, ResultReceiver result) throws Exception {
         if (controller == null) throw new NoSuchMethodException();
         ClassLoader loader = controller.getClass().getClassLoader();
-        Class<?> type = loader.loadClass("com.android.systemui.statusbar.policy.KeyguardStateController");
-        Class<?> callback = loader.loadClass(type.getName() + "$Callback");
-        callback.getMethod("onKeyguardDismissAmountChanged");
-        Method add = callbackMethod(type, "addCallback", callback);
-        Method remove = callbackMethod(type, "removeCallback", callback);
+        Class<?> type;
+        try {
+            type = loader.loadClass("com.android.systemui.statusbar.policy.KeyguardStateController");
+        } catch (ClassNotFoundException moved) {
+            type = controller.getClass();
+        }
         Method amount = type.getMethod("getDismissAmount");
         Method gesture = type.getMethod("isDismissingFromSwipe");
         Method showing = type.getMethod("isShowing");
         Method occluded = type.getMethod("isOccluded");
         SwipeProgress progress = new SwipeProgress();
         Runnable sample = () -> {
-            if (window != request || detach == null) return;
+            if (window != request || poll == null) return;
             try {
                 long now = SystemClock.elapsedRealtime();
                 if (SwipeWindow.remaining(request.verifiedAt, now) == 0) { clear(); return; }
@@ -101,15 +140,37 @@ final class KeyguardSwipeObserver {
                         && Boolean.FALSE.equals(occluded.invoke(controller));
                 if (progress.update(visible, Boolean.TRUE.equals(gesture.invoke(controller)),
                         ((Number) amount.invoke(controller)).floatValue())) {
-                    observedAt = now;
-                    removeListener();
-                    result.send(XposedConstants.SWIPE_OBSERVED, null);
+                    observed(request, result, XposedConstants.SWIPE_OBSERVED);
                 }
             } catch (Throwable unavailable) {
-                clear();
-                result.send(XposedConstants.SWIPE_UNAVAILABLE, null);
+                unsupported(request, result);
             }
         };
+        // Some ROMs expose the gesture properties but do not dispatch the
+        // optional callback. Sample only these local animation values while
+        // this session is live. Never infer a swipe from an ordinary transition.
+        poll = new Runnable() {
+            @Override public void run() {
+                if (poll != this || window != request) return;
+                sample.run();
+                if (poll == this) main.postDelayed(this, 48L);
+            }
+        };
+        try {
+            subscribeCallback(controller, type, loader, sample);
+        } catch (ReflectiveOperationException | RuntimeException noCallback) {
+            // Keep the passive sampler. If registration partially succeeded,
+            // detach still holds the corresponding cleanup operation.
+        }
+        if (poll != null) poll.run();
+    }
+
+    private void subscribeCallback(Object controller, Class<?> type, ClassLoader loader, Runnable sample)
+            throws ReflectiveOperationException {
+        Class<?> callback = loader.loadClass(type.getName() + "$Callback");
+        callback.getMethod("onKeyguardDismissAmountChanged");
+        Method add = callbackMethod(type, "addCallback", callback);
+        Method remove = callbackMethod(type, "removeCallback", callback);
         Object listener = Proxy.newProxyInstance(loader, new Class<?>[]{callback}, (proxy, m, args) -> {
             switch (m.getName()) {
                 case "hashCode": return System.identityHashCode(proxy);
@@ -126,6 +187,5 @@ final class KeyguardSwipeObserver {
             try { remove.invoke(controller, listener); } catch (Throwable ignored) {}
         };
         add.invoke(controller, listener);
-        sample.run();
     }
 }

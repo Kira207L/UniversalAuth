@@ -21,7 +21,11 @@ import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.LinearLayout
+import ax.nd.faceunlock.overlay.FaceUnlockOverlayView
+import ax.nd.faceunlock.overlay.UnlockMotion
+import ax.nd.faceunlock.overlay.SwipeControl
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -394,12 +398,20 @@ class MainActivity : AppCompatActivity() {
 
         lockBehaviorGroup.addView(createSysToggleRow(
             title = "الدخول مباشرة بعد التعرّف",
-            subtitle = "عند إيقافه اسحب شاشة القفل خلال ٥ ثوانٍ من التعرّف. الحلقة الكهرمانية تعني أن السحب بالوجه غير متاح. قد يطلب النظام الرمز",
+            subtitle = "عند إيقافه اسحب لأعلى خلال ٥ ثوانٍ من التعرّف. الحلقة الكهرمانية تعني تعذّر التأكيد. قد يطلب النظام الرمز",
             initialVal = sysPrefs.bypassKeyguard,
             onChanged = {
                 sysPrefs.bypassKeyguard = it
                 updateDashboardState()
             }
+        ))
+        lockBehaviorGroup.addView(createHairlineDivider())
+
+        lockBehaviorGroup.addView(createSmartToggleRow(
+            title = "زر السحب بعد التعرّف",
+            subtitle = "يظهر فقط عند تعطيل الدخول المباشر. ابدأ السحبة من الزر إذا كانت سحبة الشاشة العادية تطلب الرمز",
+            key = SwipeControl.KEY_ENABLED,
+            defaultVal = true
         ))
         lockBehaviorGroup.addView(createHairlineDivider())
 
@@ -419,6 +431,13 @@ class MainActivity : AppCompatActivity() {
         ))
         lockBehaviorGroup.addView(createHairlineDivider())
 
+        val motionValue = TextView(themedCtx)
+        motionValue.text = motionLabel(smartPrefs.getInt(UnlockMotion.KEY_STYLE, UnlockMotion.CLASSIC))
+        lockBehaviorGroup.addView(createValueRow("حركة القفل في الكبسولة", motionValue) {
+            showMotionPicker(motionValue)
+        })
+        lockBehaviorGroup.addView(createHairlineDivider())
+
         val animRow = LinearLayout(themedCtx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -426,7 +445,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { showUnlockAnimationPicker() }
         }
         animRow.addView(TextView(themedCtx).apply {
-            text = "حركة فتح القفل"
+            text = "انتقال شاشة القفل"
             textSize = 15.5f
             setTextColor(textPrimary)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -500,6 +519,80 @@ class MainActivity : AppCompatActivity() {
             "mode_wake_and_unlock_pulsing" -> "إيقاظ مع نبض"
             else -> "تلاشي ناعم"
         }
+    }
+
+    private fun motionLabel(style: Int) =
+        if (style == UnlockMotion.PULSE) "نبضة 1.15" else "كلاسيكية 1.14"
+
+    // A fresh instance of the real view, inside settings only. No camera,
+    // service calls, keyguard requests, sound or vibration in the preview.
+    private fun showMotionPicker(value: TextView) {
+        val styles = intArrayOf(UnlockMotion.CLASSIC, UnlockMotion.PULSE)
+        var selected = smartPrefs.getInt(UnlockMotion.KEY_STYLE, UnlockMotion.CLASSIC)
+        val container = FrameLayout(themedCtx).apply {
+            background = GradientDrawable().apply {
+                cornerRadius = dp(18).toFloat()
+                colors = intArrayOf(0xff485776.toInt(), 0xff1c2944.toInt())
+                orientation = GradientDrawable.Orientation.TL_BR
+            }
+            clipToOutline = true
+            contentDescription = "إعادة عرض حركة القفل"
+        }
+        val panel = LinearLayout(themedCtx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), 0)
+            addView(container, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(116)))
+        }
+        val rotation = window.decorView.display?.rotation ?: 0
+        val dm = resources.displayMetrics
+        val natural = CapsuleGeometry.naturalEdge(android.os.Build.MODEL, android.os.Build.DEVICE,
+            dm.widthPixels, dm.heightPixels, rotation)
+        val edge = CapsuleGeometry.rotatedEdge(CapsuleGeometry.parseEdge(
+            smartPrefs.getString(SmartFaceEngine.KEY_CAMERA_EDGE, "auto"), natural), rotation)
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        fun replay() {
+            handler.removeCallbacksAndMessages(null)
+            container.removeAllViews()
+            val view = FaceUnlockOverlayView(themedCtx, selected)
+            container.addView(view, FrameLayout.LayoutParams(-1, -1))
+            view.configure("auto", true, rotation, 1f, edge)
+            view.show()
+            handler.postDelayed({ view.prepareLock() }, 780)
+            handler.postDelayed({ view.playOpening({}, {}) }, 945)
+        }
+        container.setOnClickListener { replay() }
+        val options = android.widget.RadioGroup(themedCtx)
+        for (style in styles) {
+            options.addView(android.widget.RadioButton(themedCtx).apply {
+                id = View.generateViewId()
+                text = motionLabel(style)
+                setTextColor(textPrimary)
+                minHeight = dp(48)
+                isChecked = selected == style
+                setOnClickListener { selected = style; replay() }
+            })
+        }
+        panel.addView(options)
+        AlertDialog.Builder(themedCtx)
+            .setTitle("حركة القفل في الكبسولة")
+            .setView(panel)
+            .setPositiveButton("حفظ") { _, _ ->
+                smartPrefs.edit().putInt(UnlockMotion.KEY_STYLE, selected).apply()
+                value.text = motionLabel(selected)
+            }
+            .setNegativeButton("إلغاء", null)
+            .setNeutralButton("إعادة العرض", null)
+            .create().apply {
+                setOnShowListener {
+                    getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { replay() }
+                    replay()
+                }
+                setOnDismissListener {
+                    handler.removeCallbacksAndMessages(null)
+                    container.removeAllViews()
+                }
+                show()
+            }
     }
 
     private fun showUnlockAnimationPicker() {

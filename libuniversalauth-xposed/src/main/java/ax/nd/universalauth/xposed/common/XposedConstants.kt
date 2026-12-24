@@ -12,6 +12,11 @@ object XposedConstants {
     const val SWIPE_LISTENING = 1
     const val SWIPE_UNAVAILABLE = 2
     const val SWIPE_OBSERVED = 3
+    const val SWIPE_CONTROL_ONLY = 4
+    const val SWIPE_CONTROL_UP = 5
+    const val SWIPE_CONTROL_OBSERVED = 6
+    const val EXTRA_SWIPE_CONTROL = "ax.nd.universalauth.swipe-control"
+    const val EXTRA_CONTROL_UID = "ax.nd.universalauth.control-uid"
     const val ACTION_UNLOCK_DEVICE = "ax.nd.universalauth.unlock-device"
     const val EXTRA_UNLOCK_MODE = "ax.nd.universalauth.unlock-device.unlock-mode"
     const val EXTRA_BYPASS_KEYGUARD = "ax.nd.universalauth.unlock-device.bypass-keyguard"

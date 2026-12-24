@@ -14,7 +14,8 @@ public final class MotionPreview {
         boolean side = swipe || (args.length > 0 && args[0].equals("side"));
         for (boolean success : new boolean[]{true, false}) {
             BezelMotion edge = new BezelMotion();
-            UnlockMotion lock = new UnlockMotion();
+            UnlockMotion lock = new UnlockMotion(args.length > 1 && args[1].equals("15")
+                    ? UnlockMotion.PULSE : UnlockMotion.CLASSIC);
             Spring shake = new Spring(.115f, .11f, 0);
             BufferedImage image = new BufferedImage(side ? 480 : 1080, side ? 1080 : 480,
                     BufferedImage.TYPE_3BYTE_BGR);
@@ -23,10 +24,11 @@ public final class MotionPreview {
             for (int i = 0; i < end; ++i) {
                 if (i == 5) edge.show();
                 if (i == match) {
-                    if (swipe) lock.prepare();
-                    else if (success) lock.start((i-5)/60f, false);
+                    if (swipe || success) lock.prepare();
                     else { lock.morph.setTarget(1); lock.lift.setTarget(.10f); }
                 }
+                // Simulate the 1.14 reference preview's response, 10 frames after matching.
+                if (!swipe && success && i == match + 10) lock.start((i-5)/60f, false);
                 if (swipe) {
                     if (success && i == gesture) lock.start((i-5)/60f, false);
                     if (!success && i == deadline) edge.retract();

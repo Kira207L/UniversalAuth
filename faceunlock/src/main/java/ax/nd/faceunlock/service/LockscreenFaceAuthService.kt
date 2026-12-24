@@ -34,6 +34,8 @@ import ax.nd.faceunlock.backend.SmartFaceEngine
 import ax.nd.faceunlock.backend.core.AmbientLightDecider
 import ax.nd.faceunlock.overlay.ChimePlayer
 import ax.nd.faceunlock.overlay.FaceUnlockOverlayView
+import ax.nd.faceunlock.overlay.UnlockMotion
+import ax.nd.faceunlock.overlay.SwipeControl
 import ax.nd.faceunlock.pref.Prefs
 import ax.nd.faceunlock.util.Util
 import ax.nd.universalauth.xposed.common.DeviceLockEvents
@@ -145,6 +147,10 @@ class LockscreenFaceAuthService :
     private val interval = LockInterval()
     private var unsubscribeLock: Runnable? = null
     private var pendingSwipe: SwipeSession? = null
+    private var swipeControl: SwipeControl? = null
+    private var controlEndpoint: android.os.Messenger? = null
+    private var nativeListening = false
+    private var usedControl = false
     private var openingFinished = false
     private var pendingDismissal: Dismissal? = null
     // Avoid synchronous Keyguard binder calls on every render frame.
@@ -397,6 +403,10 @@ class LockscreenFaceAuthService :
                 Display.STATE_OFF, Display.STATE_DOZE, Display.STATE_DOZE_SUSPEND -> sleep()
             }
         }
+        if (display.rotation != overlayRotation && swipeControl != null) {
+            removeControl()
+            pendingSwipe?.let { if (it.state() == State.READY) showControl(it) }
+        }
         updateOverlayRotation(display.rotation)
     }
     override fun onDisplayAdded(id: Int) {}
@@ -604,7 +614,7 @@ class LockscreenFaceAuthService :
         try {
             val sp = smartPrefs()
             overlayEdgeMode = sp.getString(SmartFaceEngine.KEY_CAMERA_EDGE, "auto") ?: "auto"
-            val view = FaceUnlockOverlayView(this)
+            val view = FaceUnlockOverlayView(this, sp.getInt(UnlockMotion.KEY_STYLE, UnlockMotion.CLASSIC))
             fullSurface = !capsuleOn
             layoutOverlay(view, getCurrentDisplayRotation())
             overlayParams.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
@@ -710,8 +720,63 @@ class LockscreenFaceAuthService :
         sensorManager?.unregisterListener(this)
         clearLight()
         openingFinished = false
-        if (prefs.bypassKeyguard) requestDismissal(verified)
-        else waitForSwipe(verified)
+        if (prefs.bypassKeyguard) {
+            overlay?.prepareLock()
+            requestDismissal(verified)
+        } else waitForSwipe(verified)
+    }
+
+    private fun removeControl() {
+        val control = swipeControl ?: return
+        swipeControl = null
+        runCatching { windowManager?.removeViewImmediate(control) }
+    }
+
+    // An optional, labelled control for ROMs that never publish swipe progress.
+    // The window wraps just the visible button. Never watch outside touches,
+    // replace navigation gestures, collect credentials or make the capsule touchable.
+    private fun showControl(session: SwipeSession): Boolean {
+        val endpoint = controlEndpoint ?: return false
+        if (swipeControl != null) return true
+        val wm = windowManager ?: return false
+        val metrics = resources.displayMetrics
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_SECURE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            // Keep away from the navigation bar, keypad and emergency controls.
+            y = (metrics.heightPixels * .24f).toInt()
+            title = "Astra"
+        }
+        val control = SwipeControl(this) {
+            if (pendingSwipe === session && session.state() == State.READY &&
+                endpoint === controlEndpoint && swipeControl != null) {
+                removeControl()
+                if (!lockedAndAwake() || prefs.bypassKeyguard ||
+                    SwipeWindow.remaining(session.verifiedAt, SystemClock.elapsedRealtime()) == 0L ||
+                    !policyAllowsScan()) {
+                    refreshSwipe()
+                } else {
+                    try {
+                        endpoint.send(android.os.Message.obtain(null, XposedConstants.SWIPE_CONTROL_UP))
+                    } catch (_: android.os.RemoteException) {
+                        session.unavailable()
+                        WakeReport.swipeUnavailable("توقفت قناة التأكيد. تحقّق من تفعيل الوحدة")
+                        refreshSwipe()
+                    }
+                }
+            }
+        }
+        return runCatching {
+            wm.addView(control, params)
+            swipeControl = control
+            true
+        }.getOrDefault(false)
     }
 
     private val checkSwipe = Runnable { refreshSwipe() }
@@ -728,8 +793,8 @@ class LockscreenFaceAuthService :
             manager?.isKeyguardLocked == true, locked, !interval.expired(now) && !prefs.bypassKeyguard)
         when (state) {
             State.SUBMIT -> {
+                WakeReport.swiped(usedControl)
                 clearSwipe()
-                WakeReport.swiped()
                 requestDismissal(session.verifiedAt, true)
                 return
             }
@@ -745,6 +810,8 @@ class LockscreenFaceAuthService :
                 return
             }
             State.SYSTEM_OPEN -> if (before != state) {
+                removeControl()
+                controlEndpoint = null
                 // No second dismissal. Native Keyguard owns the swipe and any
                 // subsequent lock. Retain only the non-interactive ring.
                 WakeReport.status("فتح أندرويد الجهاز وشاشة القفل تنتظر السحب")
@@ -752,16 +819,29 @@ class LockscreenFaceAuthService :
                 rememberPresent()
             }
             State.UNAVAILABLE -> {
+                removeControl()
+                controlEndpoint = null
                 overlay?.markSwipeUnavailable()
                 if (before != state) WakeReport.swipeUnavailable("تأخّر ردّ واجهة النظام")
             }
-            State.READY -> if (before != state) WakeReport.swipeListening()
+            State.READY -> if (before != state) {
+                val hasControl = showControl(session)
+                if (!nativeListening && !hasControl) {
+                    session.unavailable()
+                    overlay?.markSwipeUnavailable()
+                    WakeReport.swipeUnavailable("تعذّر عرض زر السحب ولم تصل إشارة من النظام")
+                } else WakeReport.swipeListening(nativeListening, hasControl)
+            }
             else -> Unit
         }
         handler?.postDelayed(checkSwipe, minOf(150L, left))
     }
 
     private fun clearSwipe() {
+        removeControl()
+        controlEndpoint = null
+        usedControl = false
+        nativeListening = false
         handler?.removeCallbacks(checkSwipe)
         pendingSwipe?.cancel()
         pendingSwipe = null
@@ -775,7 +855,7 @@ class LockscreenFaceAuthService :
         val scan = generation
         pendingSwipe = session
         WakeReport.status("تم التعرّف. اسحب خلال خمس ثوانٍ")
-        // Only visible feedback. The OS always receives the original gesture.
+        val allowControl = smartPrefs().getBoolean(SwipeControl.KEY_ENABLED, true)
         if (!capsuleOn) {
             capsuleOn = true
             overlay?.let { view ->
@@ -802,9 +882,26 @@ class LockscreenFaceAuthService :
             override fun onReceiveResult(code: Int, data: android.os.Bundle?) {
                 if (!current()) return
                 when (code) {
-                    XposedConstants.SWIPE_LISTENING -> session.listening()
-                    XposedConstants.SWIPE_UNAVAILABLE -> unavailable("الروم لا يوفّر إشارة السحب")
+                    XposedConstants.SWIPE_LISTENING, XposedConstants.SWIPE_CONTROL_ONLY -> {
+                        nativeListening = code == XposedConstants.SWIPE_LISTENING
+                        @Suppress("DEPRECATION")
+                        val channel = if (allowControl) runCatching {
+                            data?.getParcelable<android.os.Messenger>(XposedConstants.EXTRA_SWIPE_CONTROL)
+                        }.getOrNull() else null
+                        controlEndpoint = channel
+                        if (!nativeListening && channel == null) unavailable("لا توجد قناة سحب متوافقة")
+                        else {
+                            session.listening()
+                            if (session.state() == State.READY)
+                                WakeReport.swipeListening(nativeListening, swipeControl != null)
+                        }
+                    }
+                    XposedConstants.SWIPE_UNAVAILABLE -> unavailable("الروم لا يوفّر إشارة السحب. راجع خيار زر السحب وإصدار الوحدة")
                     XposedConstants.SWIPE_OBSERVED -> session.observed()
+                    XposedConstants.SWIPE_CONTROL_OBSERVED -> if (controlEndpoint != null) {
+                        usedControl = true
+                        session.observed()
+                    }
                     else -> return
                 }
                 refreshSwipe()
@@ -829,6 +926,8 @@ class LockscreenFaceAuthService :
                 putExtra(XposedConstants.EXTRA_VERIFIED, verified)
                 putExtra(XposedConstants.EXTRA_USER, user)
                 putExtra(XposedConstants.EXTRA_BYPASS_KEYGUARD, false)
+                putExtra(XposedConstants.EXTRA_SWIPE_CONTROL, allowControl)
+                putExtra(XposedConstants.EXTRA_CONTROL_UID, android.os.Process.myUid())
                 putExtra(XposedConstants.EXTRA_SWIPE_CALLBACK, callback.forSystemUi())
             }
             sendOrderedBroadcast(request, null, response, handler, Activity.RESULT_CANCELED, null, null)
