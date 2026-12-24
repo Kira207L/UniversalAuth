@@ -3,7 +3,6 @@ package ax.nd.faceunlock.overlay
 import android.content.Context
 import android.os.SystemClock
 import ax.nd.universalauth.xposed.common.SwipeWindow
-import android.view.MotionEvent
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -69,10 +68,11 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     // ── النوابض (كلها مُطبَّعة 0..1) ──
     private val edgeMotion = BezelMotion()
     private val engage = Spring(0.28f, 1.0f, 0f)      // تشديد أقواس الوجه عند اكتشافه
-    private val lockMorph = Spring(0.30f, 0.83f, 0f)   // وجه → قفل
-    private val lift = Spring(0.26f, 0.66f, 0f)       // رفع ذراع القفل (ارتداد "نقرة" الإغلاق)
-    private val swing = Spring(0.34f, 0.76f, 0f)      // تأرجح الفتح
-    private val pulse = Spring(0.50f, 1.0f, 0f)       // نبضة النجاح
+    private val opening = UnlockMotion()
+    private val lockMorph = opening.morph
+    private val lift = opening.lift
+    private val swing = opening.turn
+    private val pulse = opening.pulse
     private val fill = Spring(0.13f, 1.0f, 0f)        // إضاءة الشاشة
     private val glide = Spring(0.24f, 0.7f, 0f)       // انزلاق الرفض نحو الحافة
 
@@ -203,7 +203,6 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
 
     /** @param edgeMode auto | top | right | bottom | left */
     fun configure(edgeMode: String, capsuleEnabled: Boolean, surfaceRotation: Int, fillStrength: Float, compactEdge: Int = -1) {
-        if (this.compactEdge != compactEdge) pointer = -1
         this.compactEdge = compactEdge
         this.edgeMode = edgeMode
         this.capsuleEnabled = capsuleEnabled
@@ -224,7 +223,7 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     }
 
     private val shake = Spring(.115f, .11f, 0f)
-    private val stretch = Spring(.27f, .49f, 0f)
+    private val stretch = opening.stretch
     private var blinkPrompt = false
     fun setEngaged(engaged: Boolean, confidence: Float) {
         if (engaged && confidence == .7f && !blinkPrompt) {
@@ -261,92 +260,47 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
         ensureRunning()
     }
 
-    private var onSwipe: (() -> Unit)? = null
-    private var pointer = -1
-    private var downX = 0f
-    private var downY = 0f
+    private var swipeUnavailable = false
+    private var afterOpening: (() -> Unit)? = null
 
-    // Only compact windows may receive touches. No raw input from the
-    // lockscreen, navigation bar or full-screen fill-light surface.
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        val action = onSwipe ?: return false
-        if (compactEdge < 0 || waitingSince <= 0L ||
-            SwipeWindow.remaining(waitingSince, SystemClock.elapsedRealtime()) == 0L) return false
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-            val horizontal = compactEdge == CapsuleGeometry.EDGE_TOP || compactEdge == CapsuleGeometry.EDGE_BOTTOM
-            val along = if (horizontal) event.x - width * .5f else event.y - height * .5f
-            val depth = when (compactEdge) {
-                CapsuleGeometry.EDGE_TOP -> event.y
-                CapsuleGeometry.EDGE_BOTTOM -> height - event.y
-                CapsuleGeometry.EDGE_LEFT -> event.x
-                else -> width - event.x
-            }
-            if (kotlin.math.abs(along) > 40f * density || depth > 32f * density) return false
-            pointer = event.getPointerId(0)
-            downX = event.rawX
-            downY = event.rawY
-            return true
-        }
-        if (event.pointerCount != 1 || pointer != event.getPointerId(0) ||
-            event.actionMasked == MotionEvent.ACTION_CANCEL) {
-            pointer = -1
-            return false
-        }
-        if (event.actionMasked == MotionEvent.ACTION_UP) {
-            pointer = -1
-            if (CapsuleSwipe.inward(compactEdge, (event.rawX - downX) / density,
-                    (event.rawY - downY) / density, event.eventTime - event.downTime)) {
-                post { if (onSwipe === action) action() }
-            }
-        }
-        return true
-    }
-
-    fun stopWaiting() {
-        pointer = -1
-        onSwipe = null
-        waitingSince = 0L
-    }
-
-    fun prepareLock(swipeStart: Long, swipe: () -> Unit) {
+    fun prepareLock(verified: Long) {
         if (phase != Phase.SCANNING || !capsuleEnabled || retracting) return
-        waitingSince = swipeStart
-        filterTouchesWhenObscured = true
-        onSwipe = swipe
+        waitingSince = verified
         engage.setTarget(0f)
-        lockMorph.setTarget(1f)
-        lockMorph.kick(3.2f)
-        stretch.kick(-2f)
+        opening.prepare()
         ensureRunning()
     }
 
-    /** نجاح: يتحول الوجه إلى قفل يُفتح بنبضة، ثم تعود الكبسولة إلى الكاميرا وتُستدعى onFinished. */
+    fun markSwipeUnavailable() {
+        if (waitingSince > 0L) swipeUnavailable = true
+    }
+
+    // Android has already unlocked the device. The remaining countdown is
+    // display-only, and must not cause another dismissal or success sound.
+    fun showSystemUnlocked() {
+        if (waitingSince == 0L || retracting || phase == Phase.SUCCESS) return
+        swipeUnavailable = false
+        phase = Phase.SUCCESS
+        opening.start(clock, true)
+        ensureRunning()
+    }
+
+    fun stopWaiting() {
+        waitingSince = 0L
+        swipeUnavailable = false
+    }
+
     fun playOpening(drawn: () -> Unit, onFinished: () -> Unit) {
         if (phase == Phase.SUCCESS || phase == Phase.RETRACT) return
         events.clear()
         stopWaiting()
         onOpenDrawn = drawn
+        afterOpening = onFinished
         phase = Phase.SUCCESS
         glide.setTarget(0f)
         engage.setTarget(0f)
         fill.setTarget(0f)
-        // Original spring curves. Direct mode goes from face to opening lock
-        // in one movement, without pausing on a pre-formed padlock.
-        if (lockMorph.target() != 1f) {
-            lockMorph.setTarget(1f)
-            lockMorph.kick(3.2f)
-        }
-        lift.setTarget(.41f)
-        lift.kick(3f)
-        swing.setTarget(1f)
-        swing.kick(3.5f)
-        pulse.setTarget(1f)
-        stretch.kick(4f)
-        schedule(.165f) {
-            lift.setTarget(.26f)
-            stretch.kick(-2f)
-        }
-        schedule(.32f) { retract(onFinished) }
+        opening.start(clock, false)
         ensureRunning()
     }
 
@@ -354,6 +308,8 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     fun retract(onFinished: () -> Unit) {
         if (retracting) return
         retracting = true
+        afterOpening = null
+        onOpenDrawn = null
         stopWaiting()
         phase = Phase.RETRACT
         retractStartClock = clock
@@ -365,6 +321,7 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     }
 
     fun stopAnimations() {
+        afterOpening = null
         onOpenDrawn = null
         stopWaiting()
         running = false
@@ -400,14 +357,10 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
 
         edgeMotion.step(dt)
         engage.step(dt)
-        lockMorph.step(dt)
-        lift.step(dt)
-        swing.step(dt)
-        pulse.step(dt)
+        if (opening.step(dt)) afterOpening?.let { retract(it) }
         fill.step(dt)
         glide.step(dt)
         shake.step(dt)
-        stretch.step(dt)
 
         sweepPhase = (sweepPhase + dt / 1.25f) % 1f
 
@@ -578,11 +531,13 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
 
             if (remaining > 0f) {
                 val r = geo.glyphR * 1.23f
+                ringPaint.color = if (swipeUnavailable) 0xffffbf69.toInt() else Color.WHITE
+                ringPaint.strokeCap = Paint.Cap.ROUND
                 ringPaint.alpha = (contentAlpha * (178f + 44f * wave)).toInt().coerceIn(0, 255)
                 canvas.drawArc(geo.glyphU - r, geo.glyphV - r, geo.glyphU + r, geo.glyphV + r,
                     -90f - theta, 360f * remaining, false, ringPaint)
             }
-            if (phase == Phase.SUCCESS && swing.get() > 0f && morph > .01f) {
+            if (phase == Phase.SUCCESS && lift.get() > 0f && morph > .01f) {
                 onOpenDrawn?.invoke()
                 onOpenDrawn = null
             }
@@ -590,6 +545,7 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
             // نبضة النجاح: حلقة تتسع وتخبو حول الرمز
             val pv = pulse.get()
             if (pv > 0.01f && pv < 0.995f) {
+                ringPaint.color = Color.WHITE
                 ringPaint.alpha = (255f * 0.38f * (1f - pv)).toInt().coerceIn(0, 255)
                 canvas.drawCircle(geo.glyphU, geo.glyphV, geo.glyphR * (1.03f + .40f * pv), ringPaint)
             }

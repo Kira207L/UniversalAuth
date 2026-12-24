@@ -21,12 +21,14 @@ final class KeyguardSwipeObserver {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable expiry = this::clear;
     private SwipeWindow window;
+    private long observedAt = -1;
     private Runnable detach;
 
     void clear() {
         main.removeCallbacks(expiry);
         if (window != null) window.cancel();
         window = null;
+        observedAt = -1;
         removeListener();
     }
 
@@ -37,7 +39,10 @@ final class KeyguardSwipeObserver {
     }
 
     boolean consume(long verified, long issued, long now, int user) {
-        boolean result = window != null && window.consume(verified, issued, now, user);
+        // The app cannot confirm on its own. We must also have seen the
+        // current gesture on the visible system keyguard in this same window.
+        boolean result = observedAt >= 0 && issued >= observedAt && window != null
+                && window.consume(verified, issued, now, user);
         clear();
         return result;
     }
@@ -68,9 +73,8 @@ final class KeyguardSwipeObserver {
             subscribe(controller, request, result);
             if (detach != null) result.send(XposedConstants.SWIPE_LISTENING, null);
         } catch (Throwable unsupported) {
-            // A ROM without this optional animation API still permits explicit
-            // confirmation on Astra's own visible capsule.
-            removeListener();
+            // Incompatible ROM. No input interception or alternative trust path.
+            clear();
             result.send(XposedConstants.SWIPE_UNAVAILABLE, null);
         }
     }
@@ -97,11 +101,12 @@ final class KeyguardSwipeObserver {
                         && Boolean.FALSE.equals(occluded.invoke(controller));
                 if (progress.update(visible, Boolean.TRUE.equals(gesture.invoke(controller)),
                         ((Number) amount.invoke(controller)).floatValue())) {
+                    observedAt = now;
                     removeListener();
                     result.send(XposedConstants.SWIPE_OBSERVED, null);
                 }
             } catch (Throwable unavailable) {
-                removeListener();
+                clear();
                 result.send(XposedConstants.SWIPE_UNAVAILABLE, null);
             }
         };

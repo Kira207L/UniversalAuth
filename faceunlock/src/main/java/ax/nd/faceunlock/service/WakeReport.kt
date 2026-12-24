@@ -56,12 +56,12 @@ object WakeReport {
     fun openDrawn() { drawn = SystemClock.elapsedRealtime() }
     fun matched(at: Long) { match = at }
     fun accepted(at: Long) { accepted = at }
-    fun swipeSupport(available: Boolean) {
-        swipeSupport = if (available) "إشارة السحب في النظام متاحة" else "إشارة السحب في النظام غير متاحة"
+    fun swipeListening() { swipeSupport = "إشارة السحب في النظام متاحة" }
+    fun swipeUnavailable(reason: String) {
+        swipeSupport = "تعذّر الفتح بالسحب. $reason"
+        result = swipeSupport
     }
-    fun swiped(native: Boolean) {
-        gesture = if (native) "رصد النظام سحب شاشة القفل" else "تأكيد بالسحب من الكبسولة"
-    }
+    fun swiped() { gesture = "رصد النظام سحب شاشة القفل" }
     fun requested(at: Long) { sent = at }
     fun dismissed() {
         confirmed = SystemClock.elapsedRealtime()
@@ -84,13 +84,13 @@ object WakeReport {
         if (stage.isNotEmpty() && match < 0) append("\nآخر مرحلة  ").append(stage)
         interval("من إشارة الإيقاظ إلى أول صورة", started, camera)
         interval("من أول صورة إلى المطابقة", camera, match)
-        if (swipeSupport.isNotEmpty()) append("\n").append(swipeSupport)
+        if (swipeSupport.isNotEmpty() && swipeSupport != result) append("\n").append(swipeSupport)
         if (gesture.isNotEmpty()) {
             append("\n").append(gesture)
             interval("انتظار السحب بعد المطابقة", match, sent)
         }
         interval("من طلب الفتح إلى قبول واجهة النظام", sent, accepted)
-        interval("من قبول الطلب إلى أول رسم للفتح", accepted, drawn)
+        interval("من قبول الطلب إلى أول حركة لذراع القفل", accepted, drawn)
         interval("من طلب الفتح إلى تأكيد النظام", sent, confirmed)
         if (drawn >= 0 && confirmed >= 0 && drawn < confirmed)
             interval("تقدّم بدء الحركة على التأكيد النهائي", drawn, confirmed)

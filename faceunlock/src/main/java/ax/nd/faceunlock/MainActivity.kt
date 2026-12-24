@@ -394,7 +394,7 @@ class MainActivity : AppCompatActivity() {
 
         lockBehaviorGroup.addView(createSysToggleRow(
             title = "الدخول مباشرة بعد التعرّف",
-            subtitle = "عند إيقافه يستمر التعرّف. اسحب شاشة القفل خلال ٥ ثوانٍ. إذا لم يستجب الروم، اسحب كبسولة العدّاد نحو وسط الشاشة. يبقى الجهاز مقفلًا حتى السحب",
+            subtitle = "عند إيقافه اسحب شاشة القفل خلال ٥ ثوانٍ من التعرّف. الحلقة الكهرمانية تعني أن السحب بالوجه غير متاح. قد يطلب النظام الرمز",
             initialVal = sysPrefs.bypassKeyguard,
             onChanged = {
                 sysPrefs.bypassKeyguard = it

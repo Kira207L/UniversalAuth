@@ -25,7 +25,8 @@ object UnlockReceiver {
             override fun onReceive(context: Context, intent: Intent) {
                 if (!isOrderedBroadcast || !intentFilter.hasAction(intent.action)) return
                 try {
-                    if (exec(intent)) resultCode = android.app.Activity.RESULT_OK
+                    resultCode = if (exec(intent)) android.app.Activity.RESULT_OK
+                        else android.app.Activity.RESULT_FIRST_USER
                 } catch (throwable: Throwable) {
                     Log.e(TAG, "Failed to unlock device!", throwable)
                 }

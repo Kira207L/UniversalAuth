@@ -248,7 +248,9 @@ public class Module implements IXposedHookLoadPackage {
                 Object allowed = XposedHelpers.callMethod(kum, "isUnlockingWithBiometricAllowed", false);
                 if (!Boolean.TRUE.equals(allowed)) return false;
                 if (waiting) {
-                    android.os.ResultReceiver callback = intent.getParcelableExtra(XposedConstants.EXTRA_SWIPE_CALLBACK);
+                    android.os.ResultReceiver callback = Build.VERSION.SDK_INT >= 34
+                            ? intent.getParcelableExtra(XposedConstants.EXTRA_SWIPE_CALLBACK, android.os.ResultReceiver.class)
+                            : intent.getParcelableExtra(XposedConstants.EXTRA_SWIPE_CALLBACK);
                     if (callback == null) return false;
                     lastIssued = issued;
                     swipe.watch(statusBar, new SwipeWindow(verified, issued, user), callback);

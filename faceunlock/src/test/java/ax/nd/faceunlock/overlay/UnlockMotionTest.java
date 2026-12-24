@@ -4,36 +4,53 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class UnlockMotionTest {
-    @Test public void legacySpringsMoveTogetherFromTheFirstFrameWithoutFastForward() {
+    @Test public void originalSequenceHasDistinctLiftTurnSettleAndReturnAtEveryRefreshRate() {
         for (int fps : new int[]{60, 90, 120}) {
-            Spring morph = new Spring(.30f, .83f, 0);
-            Spring swing = new Spring(.34f, .76f, 0);
-            Spring lift = new Spring(.26f, .66f, 0);
-            morph.setTarget(1); morph.kick(3.2f);
-            lift.setTarget(.41f); lift.kick(3);
-            swing.setTarget(1); swing.kick(3.5f);
-            for (int n=0; n<fps/4; n++) {
-                morph.step(1f/fps); lift.step(1f/fps); swing.step(1f/fps);
-                if (n==0) {
-                    assertTrue(swing.get() > 0 && swing.get() < .2f);
-                    assertTrue(morph.get() > 0 && morph.get() < .2f);
-                    assertTrue(lift.get() > 0 && lift.get() < .2f);
+            UnlockMotion m = new UnlockMotion();
+            m.start(1, false);
+            int returns = 0;
+            for (int i = 1; i <= 2*fps; i++) {
+                float t = (float)i/fps;
+                if (m.step(1f/fps)) {
+                    assertTrue(t >= .909f && t <= .911f + 1f/fps);
+                    returns++;
                 }
+                if (i == 1) assertTrue(m.morph.get() > 0 && m.morph.get() < .10f);
+                if (t < .209f) assertEquals(0, m.lift.get(), 0);
+                if (t > .23f && t < .54f) assertEquals(.41f, m.lift.target(), 0);
+                if (t < .319f) assertEquals(0, m.turn.get(), 0);
+                if (t > .35f) assertTrue(m.turn.get() > 0);
+                if (t > .59f) assertEquals(.26f, m.lift.target(), 0);
+                if (t > .70f) assertEquals(1, m.turn.get(), .04f);
             }
-            assertTrue(swing.get()>.94f);
+            assertEquals(1, returns);
         }
     }
 
-    @Test public void onlyInwardSwipeOnTheVisibleCapsuleConfirms() {
-        assertTrue(CapsuleSwipe.inward(0,3,52,100));
-        assertTrue(CapsuleSwipe.inward(1,-50,0,120));
-        assertTrue(CapsuleSwipe.inward(2,4,-45,80));
-        assertTrue(CapsuleSwipe.inward(3,48,3,90));
-        assertFalse(CapsuleSwipe.inward(0,0,0,160));
-        assertFalse(CapsuleSwipe.inward(0,12,-52,200));
-        assertFalse(CapsuleSwipe.inward(1,-42,44,140));
-        assertFalse(CapsuleSwipe.inward(1,-100,2,1));
-        assertFalse(CapsuleSwipe.inward(2,1,-90,1900));
-        assertFalse(CapsuleSwipe.inward(-1,50,5,100));
+    @Test public void fastRecognitionAllowsBezelToExpand() {
+        UnlockMotion m = new UnlockMotion();
+        m.start(.15f, false);
+        for (int i=0;i<10;i++) m.step(1f/60);
+        assertEquals(0,m.morph.get(),0);
+        for (int i=0;i<4;i++) m.step(1f/60);
+        assertTrue(m.morph.get() > 0);
+    }
+
+    @Test public void readyLockDoesNotMorphBackToFaceOrPlayTwice() {
+        for (boolean nativeOpen : new boolean[]{true,false}) {
+            UnlockMotion m = new UnlockMotion();
+            m.prepare();
+            for (int i=0;i<60;i++) assertFalse(m.step(1f/60));
+            assertEquals(1, m.morph.get(), .01f);
+            assertEquals(0, m.turn.get(), 0);
+            m.start(1, nativeOpen);
+            assertFalse(m.step(.016f));
+            assertTrue(m.lift.get() > 0 && m.turn.get() == 0);
+            m.start(1, !nativeOpen);
+            int count=0;
+            for (int i=0;i<300;i++) if (m.step(1f/60)) count++;
+            assertEquals(nativeOpen ? 0 : 1, count);
+            assertEquals(1,m.turn.get(),.001);
+        }
     }
 }

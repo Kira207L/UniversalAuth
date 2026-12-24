@@ -39,7 +39,7 @@ public class CapsulePreview {
         float swing = 0f;
         float pulse = -1f;     // <0 بلا نبضة
         float sweep = Float.NaN; // موضع شريط المسح [-1..1] أو NaN
-        float shake, stretch, breath, turn;
+        float shake, stretch, breath, turn, wave, remaining;
         float spread = -1f;
     }
 
@@ -101,11 +101,18 @@ public class CapsulePreview {
         g.rotate(-theta);
         g.translate(s.shake * 4f * DENSITY, 0);
         g.rotate(Math.toRadians(s.shake * 10f));
-        float r = L.glyphR * (1 + s.stretch * .35f + s.lock * .17f);
+        float r = L.glyphR * (1 + s.stretch * .35f + s.lock * .17f + s.wave * .055f);
         g.scale(r, r);
         drawGlyph(g, s, alpha);
         g.setTransform(local);
 
+        if (s.remaining > 0) {
+            float rr = L.glyphR * 1.23f;
+            g.setColor(new Color(1, 1, 1, clamp(alpha * (178 + 44 * s.wave) / 255)));
+            g.setStroke(new BasicStroke(.8f * DENSITY, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            g.draw(new java.awt.geom.Arc2D.Float(L.glyphU - rr, L.glyphV - rr, rr*2, rr*2,
+                    90 + (float) Math.toDegrees(theta), -360 * s.remaining, java.awt.geom.Arc2D.OPEN));
+        }
         // نبضة النجاح
         if (s.pulse >= 0f) {
             g.translate(L.glyphU, L.glyphV);
