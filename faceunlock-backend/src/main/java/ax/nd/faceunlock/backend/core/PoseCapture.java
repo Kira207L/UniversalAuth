@@ -8,6 +8,25 @@ public final class PoseCapture {
 
     public void reset() { candidate = -1; }
 
+    // The fourth calibration slot was zero in existing registrations.
+    // Pack front yaw and pitch to 0.1 degrees, keeping zero for legacy templates.
+    public static float baseline(float yaw, float pitch) {
+        if (!(Math.abs(yaw) <= 18 && Math.abs(pitch) <= 18)) return 0;
+        return 1 + (180 + Math.round(yaw * 10)) * 361 + 180 + Math.round(pitch * 10);
+    }
+
+    public static int bucket(float yaw, float pitch, float sign, float baseline) {
+        if (baseline >= 1 && baseline <= 361 * 361 && baseline == (int) baseline) {
+            int packed = (int) baseline - 1;
+            yaw -= (packed / 361 - 180) * .1f;
+            pitch -= (packed % 361 - 180) * .1f;
+        }
+        if (Math.abs(yaw) >= Math.abs(pitch) && Math.abs(yaw) > 11)
+            return yaw * (sign == 0 ? 1 : sign) >= 0 ? 0 : 1;
+        if (Math.abs(pitch) > 9) return pitch > 0 ? 2 : 3;
+        return 4;
+    }
+
     public static float progress(int stage, float yaw, float pitch) {
         switch (stage) {
             case 0: return -yaw / 9f;

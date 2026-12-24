@@ -69,6 +69,7 @@ class SmartFaceEngine(context: Context) {
 
         /** متوسط سطوع الإطار وسطوع الوجه (سالب إن لا وجه) لكل إطار: تستخدمه الواجهة لقرار الإضاءة الليلية. */
         fun onFrameStats(meanLuma: Float, faceLuma: Float) {}
+        fun onMeteringPoint(x: Float, y: Float, rotation: Int) {}
     }
 
     companion object {
@@ -288,7 +289,7 @@ class SmartFaceEngine(context: Context) {
     private val spoofLock = Any()
 
     @Volatile private var templates: List<FaceTemplate> = emptyList()
-    /** [0]=مرجع حدّة الجلد، [1]=مرجع تباين اللون، [2]=إشارة اتجاه اليمين في التسجيل، [3]=محجوز. */
+    /** [0]=مرجع حدّة الجلد، [1]=مرجع تباين اللون، [2]=إشارة اتجاه اليمين في التسجيل، [3]=زاويتا التسجيل الأمامي. */
     @Volatile private var calibration = floatArrayOf(0f, 0f, 1f, 0f)
     private val storeLock = Any()
     private var storageDir: File? = null
@@ -300,6 +301,8 @@ class SmartFaceEngine(context: Context) {
     private val cropPaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
     private val orientations = OrientationSearch()
+    private var lastVerifiedRotation = -1
+    private var lastVerifiedAt = -1L
     private val session = VerifySession()
     private var lastVerifyFrameMs = 0L
     @Volatile private var scanBeginMs = 0L
@@ -365,7 +368,7 @@ class SmartFaceEngine(context: Context) {
         session.begin(now)
         scanBeginMs = start
         lastVerifyFrameMs = 0L
-        orientations.reset()
+        orientations.begin(lastVerifiedRotation, lastVerifiedAt, now)
         diagRotation = -1
         diagStage = ""
         diagStreak = 0
@@ -566,7 +569,7 @@ class SmartFaceEngine(context: Context) {
             if (enrollSharp.size >= 3) median(enrollSharp) else 0f,
             if (enrollChroma.size >= 3) median(enrollChroma) else 0f,
             stage0YawSign,
-            0f
+            PoseCapture.baseline(originYaw, originPitch)
         )
 
         val committed = synchronized(storeLock) {
@@ -626,6 +629,7 @@ class SmartFaceEngine(context: Context) {
     private fun reject(now: Long, code: Int, stage: String): Int {
         live.reset()
         diagStage = "رفض: $stage"
+        feedbackListener?.onScanningState(false, 0f)
         if (session.onHardReject(now)) {
             feedbackListener?.onVerifyRejected(code)
         }
@@ -708,7 +712,7 @@ class SmartFaceEngine(context: Context) {
         if (aligned == null) {
             notifyStats(meanLuma, -1f)
             session.onInconclusive()
-            diagStage = "معالم الوجه ناقصة"
+            diagStage = "معالم الوجه ناقصة، عدّل زاوية الرأس"
             return CODE_KEEP_STILL
         }
         val skin = measureSkin(aligned)
@@ -718,11 +722,18 @@ class SmartFaceEngine(context: Context) {
             return CODE_KEEP_STILL
         }
         notifyStats(meanLuma, skin.luma)
+        if (skin.luma in 5f..67f) {
+            // Expose subsequent sensor frames for the actual face, not a bright wall.
+            feedbackListener?.onMeteringPoint(
+                detected.scaledBox.exactCenterX() / detected.bitmap.width,
+                detected.scaledBox.exactCenterY() / detected.bitmap.height,
+                (rotation + diagRotation) % 360)
+        }
 
         // إطار معتم/محترق جداً: غير حاسم (تتكفل الإضاءة الليلية بالمعتم)، ولا يُعدّ رفضاً
         if (skin.luma < 20f || skin.luma > 245f) {
             session.onInconclusive()
-            diagStage = "إضاءة غير كافية"
+            diagStage = if (skin.luma > 245f) "إضاءة الوجه قوية جدًا" else "إضاءة غير كافية"
             return CODE_KEEP_STILL
         }
 
@@ -739,13 +750,13 @@ class SmartFaceEngine(context: Context) {
         diagChroma = skin.chroma
         diagChromaMin = chromaMin
         if (skin.sharpness < sharpMin || skin.chroma < chromaMin) {
-            return reject(now, CODE_SPOOF_WARNING, "نسيج الجلد")
+            return reject(now, CODE_SPOOF_WARNING, if (skin.luma < 60f) "تفاصيل الجلد غير واضحة في الضوء الضعيف" else "نسيج الجلد")
         }
 
         if (!active()) return CODE_KEEP_STILL
-        // Overlap mesh with matching only after a fully validated preceding
-        // frame. The speculative job can never publish a decision on its own.
-        val earlyMesh = if (session.goodStreak() > 0 &&
+        // On attentive, quality-checked input start the mesh without waiting
+        // for the embedding. Both must pass on this exact exposure.
+        val earlyMesh = if (!requireBlink &&
             LiveCheck.attentive(detected.leftEyeOpen, detected.rightEyeOpen)) {
             submitMesh(detected, active)
         } else null
@@ -778,7 +789,8 @@ class SmartFaceEngine(context: Context) {
         }
         if (!LiveCheck.attentive(detected.leftEyeOpen, detected.rightEyeOpen)) {
             session.onInconclusive()
-            diagStage = "افتح عينيك وانظر إلى الشاشة"
+            diagStage = if (abs(detected.yaw) > 18f) "قرّب اتجاه وجهك من الشاشة حتى تتضح العينان"
+                else "افتح عينيك وانظر إلى الشاشة"
             earlyMesh?.cancel(false)
             return CODE_KEEP_STILL
         }
@@ -831,6 +843,7 @@ class SmartFaceEngine(context: Context) {
         val outcome = session.onGoodFrame(now, embedding, depth3D.nosePlaneRatio, profile, borderline)
         if (outcome == VerifySession.Outcome.NEED_MORE) {
             diagStreak = session.goodStreak()
+            if (diagStreak > 0) feedbackListener?.onScanningState(true, .95f)
             diagStage = "إطار ${session.goodStreak()}/${session.requiredFrames()}"
             return CODE_KEEP_STILL
         }
@@ -841,6 +854,8 @@ class SmartFaceEngine(context: Context) {
         // نجاح مؤكد
         diagStreak = session.goodStreak()
         diagStage = "نجاح"
+        lastVerifiedRotation = (rotation + diagRotation) % 360
+        lastVerifiedAt = SystemClock.elapsedRealtime()
         session.onAccepted()
         recordUnlockTime(SystemClock.elapsedRealtime())
 
@@ -924,12 +939,8 @@ class SmartFaceEngine(context: Context) {
     }
 
     private fun inferPoseBucket(yaw: Float, pitch: Float): Int {
-        val sign = if (calibration[2] == 0f) 1f else calibration[2]
-        return when {
-            abs(yaw) >= abs(pitch) && abs(yaw) > 11f -> if (yaw * sign >= 0) 0 else 1
-            abs(pitch) > 9f -> if (pitch > 0) 2 else 3
-            else -> 4
-        }
+        val reference = calibration
+        return PoseCapture.bucket(yaw, pitch, reference[2], reference[3])
     }
 
     // ───────────────────────── العمق ثلاثي الأبعاد ─────────────────────────

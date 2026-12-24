@@ -10,6 +10,16 @@ public final class OrientationSearch {
 
     public void reset() { base = selected = -1; offset = 0; }
 
+    /** Only the orientation of a recent successful scan is a hint.
+     * No detections, identity, liveness or scores survive. */
+    public void begin(int lastRotation, long verifiedAt, long now) {
+        reset();
+        if (verifiedAt >= 0 && now >= verifiedAt && now - verifiedAt <= 120000L
+                && lastRotation >= 0 && lastRotation < 360 && lastRotation % 90 == 0) {
+            selected = lastRotation;
+        }
+    }
+
     public int first(int requested) {
         if (requested != base) {
             base = requested;

@@ -156,4 +156,27 @@ public class AmbientLightDeciderTest {
         assertFalse(d.update(1200 + 2500));
         assertEquals("stale-frames", d.reason());
     }
+
+    @Test public void dimFaceAgainstLighterBackgroundUsesTwoSamplesAndLux() {
+        AmbientLightDecider d = new AmbientLightDecider(true);
+        for (float lux : new float[]{1, 9, 19, 50}) {
+            d.begin(0);
+            d.onLux(1,lux);
+            d.onCameraFrame(20,60,40);
+            assertFalse(d.update(20));
+            d.onCameraFrame(120,61,42);
+            assertEquals(lux < 12, d.update(120));
+        }
+    }
+
+    @Test public void noFaceFlashOnRisingExposureBrightBackgroundOrMissingFace() {
+        for (float[] next : new float[][]{{58,51},{61,-1},{95,42},{58,110}}) {
+            AmbientLightDecider d = new AmbientLightDecider(true);
+            d.begin(0);
+            d.onLux(1,3);
+            d.onCameraFrame(10,58,37);
+            d.onCameraFrame(160,next[0],next[1]);
+            assertFalse(d.update(160));
+        }
+    }
 }

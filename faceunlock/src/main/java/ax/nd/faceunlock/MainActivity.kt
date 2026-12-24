@@ -294,11 +294,20 @@ class MainActivity : AppCompatActivity() {
         securityGroup.addView(createHairlineDivider())
         perfValueText = TextView(themedCtx)
         securityGroup.addView(createValueRow("زمن التعرّف", perfValueText) {
-            AlertDialog.Builder(themedCtx)
+            val dialog = AlertDialog.Builder(themedCtx)
                 .setTitle("تفاصيل آخر إيقاظ")
                 .setMessage(ax.nd.faceunlock.service.WakeReport.describe())
                 .setPositiveButton("حسنًا", null)
-                .show()
+            val service = LockscreenFaceAuthService.awaitingCredential()
+            if (android.os.Build.VERSION.SDK_INT >= 35 && service != null) {
+                dialog.setNeutralButton("تأكيد رمز الجهاز") { _, _ ->
+                    service.confirmCredential(this) { resumed ->
+                        updateDashboardState()
+                        Toast.makeText(this, if (resumed) "تم تأكيد الرمز" else "لم يكتمل التأكيد", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            dialog.show()
         })
         root.addView(securityGroup)
 
@@ -384,10 +393,13 @@ class MainActivity : AppCompatActivity() {
         val lockBehaviorGroup = createInsetGroup()
 
         lockBehaviorGroup.addView(createSysToggleRow(
-            title = "الدخول مباشرة بعد التعرّف",
-            subtitle = "عند إيقافه، اسحب لأعلى من الحافة المضيئة فوق شريط التنقل خلال ٥ ثوانٍ. يبقى الجهاز مقفلًا حتى تسحب",
+            title = "فتح الجهاز مباشرةً بوجه Astra",
+            subtitle = "عند إيقافه يتولى أندرويد وحده التحقق والسحب. لن يبدأ مسح Astra على شاشة القفل. قد يطلب النظام رمز الجهاز",
             initialVal = sysPrefs.bypassKeyguard,
-            onChanged = { sysPrefs.bypassKeyguard = it }
+            onChanged = {
+                sysPrefs.bypassKeyguard = it
+                updateDashboardState()
+            }
         ))
         lockBehaviorGroup.addView(createHairlineDivider())
 
@@ -434,7 +446,7 @@ class MainActivity : AppCompatActivity() {
         lockBehaviorGroup.addView(animRow)
         root.addView(lockBehaviorGroup)
         root.addView(createSectionFootnote(
-            "يتوقف التعرّف بعد ٤٥ دقيقة من آخر فتح حتى تفتح الجهاز بالطريقة المعتادة."
+            "يتوقف فتح الوجه بعد ٤٥ دقيقة متواصلة والجهاز مقفل. افتحه بالرمز لاستئناف التعرّف. وقت استخدام الجهاز مفتوحًا لا يُحتسب."
         ))
 
         root.addView(createSectionFootnote(
@@ -714,13 +726,19 @@ class MainActivity : AppCompatActivity() {
         val isEnrolled = Util.isFaceUnlockEnrolled(this)
         val dotDrawable = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(if (isEnrolled) appleGreen else textSecondary)
+            setColor(if (isEnrolled && sysPrefs.bypassKeyguard) appleGreen else textSecondary)
         }
         statusDot.background = dotDrawable
 
         if (isEnrolled) {
-            statusTitle.text = "التعرّف على الوجه مُفعّل"
-            statusSubtitle.text = "البصمة رباعية الزوايا مشفّرة ومحفوظة بأمان"
+            statusTitle.text = if (sysPrefs.bypassKeyguard) "التعرّف على الوجه مُفعّل" else "شاشة القفل بإدارة أندرويد"
+            statusSubtitle.text = if (sysPrefs.bypassKeyguard) "بيانات الوجه محفوظة محليًا ومشفّرة"
+                else "مسح Astra متوقف. فعّل الفتح المباشر لاستخدام الوجه المسجّل"
+            if (sysPrefs.bypassKeyguard && LockscreenFaceAuthService.awaitingCredential() != null) {
+                statusTitle.text = "فتح الوجه متوقف مؤقتًا"
+                statusSubtitle.text = "أكّد رمز الجهاز من «زمن التعرّف» لاستئناف المسح"
+                dotDrawable.setColor(textSecondary)
+            }
             enrollRowText.text = "إعادة إعداد مظهر الوجه"
 
             testRowText.alpha = 1.0f

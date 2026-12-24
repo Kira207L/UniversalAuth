@@ -11,6 +11,10 @@ object WakeReport {
     private var confirmed = -1L
     private var drawn = -1L
     private var cameraMode = ""
+    private var frames = 0
+    private var rotation = -1
+    private var stage = ""
+    private var exposure = false
     private var largestFrameGap = -1L
     private var result = "لا توجد محاولة منذ تشغيل الخدمة"
 
@@ -22,6 +26,10 @@ object WakeReport {
         confirmed = -1
         drawn = -1L
         cameraMode = ""
+        frames = 0
+        rotation = -1
+        stage = ""
+        exposure = false
         largestFrameGap = -1
         result = "في انتظار جاهزية القفل"
     }
@@ -31,6 +39,12 @@ object WakeReport {
         if (camera < 0) camera = at
         cameraMode = mode
     }
+    fun analysis(step: String, correction: Int) {
+        frames++
+        if (correction >= 0) rotation = correction
+        if (step.isNotEmpty()) stage = step
+    }
+    fun meteringRequested() { exposure = true }
     fun openDrawn() { drawn = SystemClock.elapsedRealtime() }
     fun matched(at: Long) { match = at }
     fun requested(at: Long) { sent = at }
@@ -46,6 +60,10 @@ object WakeReport {
             if (a >= 0 && b >= a) append("\n").append(label).append("  ").append(b - a).append(" مللي ثانية")
         }
         if (cameraMode.isNotEmpty()) append("\n").append(cameraMode)
+        if (frames > 0) append("\nعدد الإطارات المُحلَّلة  ").append(frames)
+        if (rotation >= 0) append("\nتصحيح دوران الصورة  ").append(rotation).append("°")
+        if (exposure) append("\nطُلب من الكاميرا ضبط التعريض على الوجه")
+        if (stage.isNotEmpty() && match < 0) append("\nآخر مرحلة  ").append(stage)
         interval("من إشارة الإيقاظ إلى أول صورة", started, camera)
         interval("من أول صورة إلى المطابقة", camera, match)
         interval("من طلب الفتح إلى تأكيد النظام", sent, confirmed)

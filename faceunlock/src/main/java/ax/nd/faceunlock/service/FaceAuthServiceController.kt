@@ -9,6 +9,9 @@ import android.util.Log
 import ax.nd.faceunlock.camera.CameraPolicy
 import ax.nd.faceunlock.camera.FrontCamera
 import android.view.Display
+import androidx.camera.core.Camera
+import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.SurfaceOrientedMeteringPointFactory
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -123,6 +126,8 @@ class FaceAuthServiceController(
         private val started = SystemClock.elapsedRealtime()
         private var provider: ProcessCameraProvider? = null
         private var analysis: ImageAnalysis? = null
+        private var camera: Camera? = null
+        private var metered = false
         private var livePreview: Preview? = null
         private var pixels = ByteArray(0)
         private var retried = false
@@ -229,11 +234,30 @@ class FaceAuthServiceController(
                 }
             }
             try {
-                provider!!.bindToLifecycle(this, CameraSelector.DEFAULT_FRONT_CAMERA, *uses.toTypedArray())
+                camera = provider!!.bindToLifecycle(this, CameraSelector.DEFAULT_FRONT_CAMERA, *uses.toTypedArray())
                 main.postDelayed(watchdog, if (preview == null) 1080 else 1800)
             } catch (e: Exception) {
                 Log.w("FaceScan", "Binding failed", e)
                 retryOrFail()
+            }
+        }
+
+        // One AE region per binding. Leave focus alone, including fixed-focus tablets.
+        // No gain, skin smoothing or generated detail is applied to model inputs.
+        private fun meterFace(x: Float, y: Float, rotation: Int, id: Int) {
+            if (!running || id != binding || finished || metered || retried) return
+            val device = camera ?: return
+            val stream = analysis ?: return
+            val point = CameraPolicy.sensorPoint(x, y, rotation) ?: return
+            metered = true
+            runCatching {
+                val factory = SurfaceOrientedMeteringPointFactory(1f, 1f, stream)
+                val action = FocusMeteringAction.Builder(factory.createPoint(point[0], point[1], .30f),
+                    FocusMeteringAction.FLAG_AE).build()
+                if (device.cameraInfo.isFocusMeteringSupported(action)) {
+                    device.cameraControl.startFocusAndMetering(action)
+                    if (feedback != null) WakeReport.meteringRequested()
+                }
             }
         }
 
@@ -266,6 +290,9 @@ class FaceAuthServiceController(
                         override fun onFrameStats(meanLuma: Float, faceLuma: Float) {
                             if (running && binding == id) listener.onFrameStats(meanLuma, faceLuma)
                         }
+                        override fun onMeteringPoint(x: Float, y: Float, rotation: Int) {
+                            main.post { meterFace(x, y, rotation, id) }
+                        }
                         override fun onVerifyRejected(reasonCode: Int) {
                             if (running && binding == id) listener.onVerifyRejected(reasonCode)
                         }
@@ -287,6 +314,13 @@ class FaceAuthServiceController(
                 engine.enrollFrame(pixels, w, h, rotation) { running && id == binding }
             } else engine.verifyFrame(pixels, w, h, rotation) { running && binding == id }
             if (id != binding || !running) return
+            if (feedback != null && preview == null) {
+                val stage = SmartFaceEngine.diagStage
+                val rotationCorrection = SmartFaceEngine.diagRotation
+                main.post {
+                    if (running && id == binding) WakeReport.analysis(stage, rotationCorrection)
+                }
+            }
             if (result == SmartFaceEngine.CODE_SUCCESS) {
                 val verifiedAt = SystemClock.elapsedRealtime()
                 finished = true
@@ -327,6 +361,8 @@ class FaceAuthServiceController(
                 provider?.unbind(*listOfNotNull<UseCase>(analysis, livePreview).toTypedArray())
             }.onFailure { Log.w("FaceScan", "Camera detach failed", it) }
             analysis = null
+            camera = null
+            metered = false
             livePreview = null
         }
 

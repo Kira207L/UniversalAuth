@@ -31,4 +31,15 @@ public class CameraPolicyTest {
         assertFalse(CameraPolicy.currentFrame(435,435,now,false));
         assertFalse(CameraPolicy.currentFrame(-1,-2,now,false));
     }
+
+    @Test public void exposeTheSameSensorPointAtEveryRotation() {
+        float[] sensor = {.24f,.61f};
+        assertArrayEquals(sensor, CameraPolicy.sensorPoint(.24f,.61f,0),1e-6f);
+        assertArrayEquals(sensor, CameraPolicy.sensorPoint(.39f,.24f,90),1e-6f);
+        assertArrayEquals(sensor, CameraPolicy.sensorPoint(.76f,.39f,180),1e-6f);
+        assertArrayEquals(sensor, CameraPolicy.sensorPoint(.61f,.76f,270),1e-6f);
+        assertNull(CameraPolicy.sensorPoint(0f,1.1f,0));
+        assertNull(CameraPolicy.sensorPoint(Float.NaN,0f,0));
+        assertNull(CameraPolicy.sensorPoint(0f,1f,45));
+    }
 }

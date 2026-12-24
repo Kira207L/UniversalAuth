@@ -33,6 +33,7 @@ public final class AmbientLightDecider {
     private long lastSettledMs = -1L;
     private float latest = -1f;
     private float lastFaceLuma = -1f;
+    private float previousFaceLuma = -1f;
     private float lux = -1f;
     private boolean luxSeen;
     private long darkSinceMs = -1L;
@@ -53,7 +54,7 @@ public final class AmbientLightDecider {
         ringPos = 0;
         lastSettledMs = -1L;
         latest = -1f;
-        lastFaceLuma = -1f;
+        previousFaceLuma = lastFaceLuma = -1f;
         lux = -1f;
         luxSeen = false;
         darkSinceMs = -1L;
@@ -79,7 +80,8 @@ public final class AmbientLightDecider {
         latest = meanLuma;
         lastFrameMs = nowMs;
         if (firstFrameMs < 0L) firstFrameMs = nowMs;
-        if (faceLuma >= 0f) lastFaceLuma = faceLuma;
+        previousFaceLuma = lastFaceLuma;
+        lastFaceLuma = faceLuma >= 0f && faceLuma <= 255f ? faceLuma : -1f;
         boolean settled = nowMs - firstFrameMs >= SETTLE_MS;
         if (settled) {
             ring[ringPos] = meanLuma;
@@ -95,6 +97,18 @@ public final class AmbientLightDecider {
 
         if (nowMs < lastFrameMs || (lastFrameMs >= 0 && nowMs - lastFrameMs > STALE_MS))
             return hold("stale-frames");
+        // A dim face can be underexposed while the rest of the room is visible.
+        // Only act on two distinct, settled samples corroborated by the light sensor.
+        if (luxSeen && lux < LUX_DARK_MAX && previousFrameMs >= 0 &&
+                lastFrameMs - firstFrameMs >= SETTLE_MS && lastFrameMs - previousFrameMs <= 400 &&
+                lastFaceLuma >= 8 && lastFaceLuma < 52 && previousFaceLuma >= 8 && previousFaceLuma < 52 &&
+                Math.abs(lastFaceLuma - previousFaceLuma) <= 6 &&
+                previous >= 12 && latest >= 12 && previous < 76 && latest < 76 &&
+                Math.abs(latest - previous) <= 5) {
+            latched = true;
+            reason = "dim-face";
+            return true;
+        }
         if (luxSeen && lux <= 2f && lastFaceLuma < 60f &&
                 previousFrameMs >= 0 && lastFrameMs - previousFrameMs <= 350 &&
                 lastFrameMs - firstFrameMs >= SETTLE_MS &&

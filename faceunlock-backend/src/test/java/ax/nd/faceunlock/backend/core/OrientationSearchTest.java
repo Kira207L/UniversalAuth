@@ -40,4 +40,19 @@ public class OrientationSearchTest {
         tracker.miss();
         assertEquals(270, tracker.first(90));
     }
+
+    @Test public void recentSuccessfulRotationIsOnlyAStartingHint() {
+        OrientationSearch tracker = new OrientationSearch();
+        tracker.begin(270,100,200);
+        assertEquals(270,tracker.first(0));
+        tracker.miss();
+        assertEquals(0,tracker.first(0));
+        assertTrue(tracker.found(0));
+        tracker.begin(270,100,120101);
+        assertEquals(90,tracker.first(90));
+        tracker.begin(180,100,31);
+        assertEquals(90,tracker.first(90));
+        tracker.begin(-1,-1,0);
+        assertEquals(180,tracker.first(180));
+    }
 }

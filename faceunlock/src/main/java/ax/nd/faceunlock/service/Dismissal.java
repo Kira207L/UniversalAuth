@@ -9,6 +9,8 @@ public final class Dismissal {
 
     public Dismissal(long issued) { this.issued = issued; }
 
+    public long elapsed(long now) { return Math.max(0L, now - issued); }
+
     public void acknowledge() { if (!finished) acknowledged = true; }
     public void cancel() { finished = true; }
 

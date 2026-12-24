@@ -24,7 +24,7 @@ public final class TemplateCodec {
     public static final int MAX_TEMPLATES = 64;
     public static final int MIN_DIM = 64;
     public static final int MAX_DIM = 1024;
-    /** [0]=sharpness مرجعية، [1]=chroma std مرجعي، [2..3] محجوزة. */
+    /** [0]=sharpness مرجعية، [1]=chroma std مرجعي، [2]=اتجاه الدوران، [3]=زاويتا وضع الراحة أو صفر للملفات الأقدم. */
     public static final int STATS_LEN = 4;
 
     private static final byte[] MAGIC = {'S', 'F', 'T', '7'};

@@ -1,8 +1,6 @@
 package ax.nd.faceunlock.overlay
 
 import android.content.Context
-import android.os.SystemClock
-import ax.nd.universalauth.xposed.common.UnlockPolicy
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -68,9 +66,9 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     // ── النوابض (كلها مُطبَّعة 0..1) ──
     private val edgeMotion = BezelMotion()
     private val engage = Spring(0.28f, 1.0f, 0f)      // تشديد أقواس الوجه عند اكتشافه
-    private val lockMorph = Spring(0.30f, 0.83f, 0f)   // وجه → قفل
-    private val lift = Spring(0.26f, 0.66f, 0f)       // رفع ذراع القفل (ارتداد "نقرة" الإغلاق)
-    private val swing = Spring(0.34f, 0.76f, 0f)      // تأرجح الفتح
+    private val lockMorph = Spring(0.22f, 0.83f, 0f)   // وجه → قفل
+    private val lift = Spring(0.20f, 0.72f, 0f)       // رفع ذراع القفل (ارتداد "نقرة" الإغلاق)
+    private val swing = Spring(0.22f, 0.78f, 0f)      // تأرجح الفتح
     private val pulse = Spring(0.50f, 1.0f, 0f)       // نبضة النجاح
     private val fill = Spring(0.13f, 1.0f, 0f)        // إضاءة الشاشة
     private val glide = Spring(0.24f, 0.7f, 0f)       // انزلاق الرفض نحو الحافة
@@ -88,7 +86,6 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     private var anchor: CapsuleGeometry.Anchor? = null
     private var fillStrength = 0.9f
 
-    private var waitingSince = 0L
     private var onOpenDrawn: (() -> Unit)? = null
     private var clock = 0f
     private val events = ArrayList<Event>()
@@ -224,6 +221,10 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
             stretch.kick(3f)
         }
         if (!engaged || confidence >= .7f) blinkPrompt = engaged && confidence == .7f
+        if (phase == Phase.SCANNING) {
+            if (confidence >= .95f) lockMorph.setTarget(.78f)
+            else if (!engaged || confidence == .7f) lockMorph.setTarget(0f)
+        }
         engage.setTarget(if (engaged) 1f else 0f)
         ensureRunning()
     }
@@ -253,11 +254,10 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
         ensureRunning()
     }
 
-    // Form the closed lock while waiting for the system or a swipe.
+    // Form the closed lock while waiting for the system.
     // Only playSuccess, after confirmed dismissal, can open the shackle.
-    fun prepareLock(swipeStart: Long) {
+    fun prepareLock() {
         if (phase != Phase.SCANNING || !capsuleEnabled || retracting) return
-        waitingSince = swipeStart
         engage.setTarget(0f)
         lockMorph.setTarget(1f)
         lockMorph.kick(3.2f)
@@ -266,29 +266,25 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     }
 
     /** نجاح: يتحول الوجه إلى قفل يُفتح بنبضة، ثم تعود الكبسولة إلى الكاميرا وتُستدعى onFinished. */
-    fun playSuccess(drawn: () -> Unit, onFinished: () -> Unit) {
+    fun playSuccess(systemMs: Long, drawn: () -> Unit, onFinished: () -> Unit) {
         if (phase == Phase.SUCCESS || phase == Phase.RETRACT) return
         events.clear()
-        waitingSince = 0L
         onOpenDrawn = drawn
         phase = Phase.SUCCESS
         glide.setTarget(0f)
         engage.setTarget(0f)
         fill.setTarget(0f)
-        // All springs start on the first frame following real unlock, even if
-        // the system is still fading the old Keyguard surface out.
-        lockMorph.setTarget(1f)
-        lift.setTarget(.41f)
-        lift.kick(3f)
-        swing.setTarget(1f)
-        swing.kick(3.5f)
+        val progress = UnlockMotion.confirm(lockMorph, lift, swing, systemMs)
+        // This may run inside a Choreographer callback after the animation step.
+        // Invalidate now so the current traversal can include the open shackle.
+        invalidate()
         pulse.setTarget(1f)
         stretch.kick(4f)
-        schedule(.165f) {
+        schedule(.125f - progress) {
             lift.setTarget(.26f)
             stretch.kick(-2f)
         }
-        schedule(.32f) { retract(onFinished) }
+        schedule(.225f - progress) { retract(onFinished) }
         ensureRunning()
     }
 
@@ -296,7 +292,6 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
     fun retract(onFinished: () -> Unit) {
         if (retracting) return
         retracting = true
-        waitingSince = 0L
         phase = Phase.RETRACT
         retractStartClock = clock
         edgeMotion.retract()
@@ -308,7 +303,6 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
 
     fun stopAnimations() {
         onOpenDrawn = null
-        waitingSince = 0L
         running = false
         lastFrameNanos = 0L
         events.clear()
@@ -463,10 +457,7 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
         val p = edgeMotion.depth()
         if (p <= 0.002f) return
 
-        val remaining = if (waitingSince == 0L) 0f else
-            UnlockPolicy.remainingSwipeMs(waitingSince, SystemClock.elapsedRealtime()).toFloat() / UnlockPolicy.SWIPE_MS
-        val wave = if (remaining > 0f) sin((1f - remaining) * 10f * PI).toFloat() else 0f
-        val breath = sin(clock * 3.9f) * .012f + sin(clock * 6.3f) * .006f + wave * .045f
+        val breath = sin(clock * 3.9f) * .012f + sin(clock * 6.3f) * .006f
         val deformation = (breath + stretch.get() * .38f - glide.get() * .05f) * p
         CapsuleGeometry.layout(geo, p, edgeMotion.spread(), a.holeLen, a.holeDepth, density)
         geo.depth += deformation * 28f * density
@@ -512,18 +503,12 @@ class FaceUnlockOverlayView(context: Context) : View(context) {
             canvas.rotate(-theta)
             canvas.translate(shake.get() * 4f * density, 0f)
             canvas.rotate(shake.get() * 10f + (1f - morph) * sin(clock * 2.6f) * 3f)
-            val radius = geo.glyphR * (1f + stretch.get() * .35f + morph * .17f + wave * .055f)
+            val radius = geo.glyphR * (1f + stretch.get() * .35f + morph * .17f)
             canvas.scale(radius, radius)
             drawFaceGlyph(canvas, contentAlpha * (1f - morph), morph)
             drawLockGlyph(canvas, contentAlpha * morph, morph)
             canvas.restore()
 
-            if (remaining > 0f) {
-                val r = geo.glyphR * 1.23f
-                ringPaint.alpha = (contentAlpha * (178f + 44f * wave)).toInt().coerceIn(0, 255)
-                canvas.drawArc(geo.glyphU - r, geo.glyphV - r, geo.glyphU + r, geo.glyphV + r,
-                    -90f - theta, 360f * remaining, false, ringPaint)
-            }
             if (phase == Phase.SUCCESS && swing.get() > 0f && morph > .01f) {
                 onOpenDrawn?.invoke()
                 onOpenDrawn = null

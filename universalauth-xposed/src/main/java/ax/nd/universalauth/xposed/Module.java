@@ -18,6 +18,8 @@ import java.util.Objects;
 
 import ax.nd.universalauth.xposed.common.XposedConstants;
 import ax.nd.universalauth.xposed.common.UnlockPolicy;
+import ax.nd.universalauth.xposed.common.LockInterval;
+import ax.nd.universalauth.xposed.common.DeviceLockEvents;
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -36,7 +38,7 @@ public class Module implements IXposedHookLoadPackage {
     private static final String KEYGUARD_UPDATE_MONITOR_LAST_MODE = "ax.nd.universalauth.last-mode";
 
     private static final int SHADE_LOCKED = 2;
-    private static final long INACTIVITY_PIN_TIMEOUT_MS = UnlockPolicy.MAX_IDLE_MS; // 45 دقيقة
+    private final LockInterval interval = new LockInterval();
 
     private Method isUserInLockdownMethod;
 
@@ -149,32 +151,10 @@ public class Module implements IXposedHookLoadPackage {
         }
     }
 
-    private long lastSuccessfulUnlockElapsedMs = 0L;
-    private boolean pinRequiredByInactivity = false;
-
-    private boolean isTimedOutRequirePin() {
-        if (pinRequiredByInactivity) {
-            return true;
-        }
-        if (lastSuccessfulUnlockElapsedMs > 0L) {
-            long elapsedSinceUnlock = SystemClock.elapsedRealtime() - lastSuccessfulUnlockElapsedMs;
-            if (elapsedSinceUnlock >= INACTIVITY_PIN_TIMEOUT_MS) {
-                pinRequiredByInactivity = true;
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private void recordSuccessfulUnlock() {
-        lastSuccessfulUnlockElapsedMs = SystemClock.elapsedRealtime();
-        pinRequiredByInactivity = false;
-    }
-
     private void hookEarlyUnlock(Context context, boolean awake) {
         context.sendBroadcast(new Intent(XposedConstants.ACTION_EARLY_UNLOCK)
                 .setPackage("ax.nd.faceunlock")
-                .putExtra(XposedConstants.EXTRA_EARLY_UNLOCK_MODE, awake && !isTimedOutRequirePin()));
+                .putExtra(XposedConstants.EXTRA_EARLY_UNLOCK_MODE, awake && !interval.expired(SystemClock.elapsedRealtime())));
     }
 
     private <T extends AccessibleObject> T asAccessible(T a) {
@@ -186,20 +166,58 @@ public class Module implements IXposedHookLoadPackage {
     private void hookStatusBar(Class<?> statusBarClass, ClassLoader classLoader, XC_MethodHook.MethodHookParam param) throws Throwable {
         Object statusBar = param.thisObject;
 
-        if (lastSuccessfulUnlockElapsedMs == 0L) {
-            lastSuccessfulUnlockElapsedMs = SystemClock.elapsedRealtime();
-        }
-
         Context context = (Context) XposedHelpers.getObjectField(statusBar, "mContext");
         Object kum = XposedHelpers.getObjectField(statusBar, "mKeyguardUpdateMonitor");
 
         android.app.KeyguardManager keyguard = context.getSystemService(android.app.KeyguardManager.class);
         android.os.PowerManager power = context.getSystemService(android.os.PowerManager.class);
+        // Track elapsed time only while locked. The app also persists its boot-bound
+        // interval and verifies the last device credential after expiry.
+        if (keyguard.isDeviceLocked()) interval.foundLocked(SystemClock.elapsedRealtime());
+        android.content.IntentFilter screens = new android.content.IntentFilter(Intent.ACTION_USER_PRESENT);
+        screens.addAction(Intent.ACTION_SCREEN_OFF);
+        screens.addAction(Intent.ACTION_SCREEN_ON);
         context.registerReceiver(new android.content.BroadcastReceiver() {
             @Override public void onReceive(Context ctx, Intent event) {
-                if (Intent.ACTION_USER_PRESENT.equals(event.getAction())) recordSuccessfulUnlock();
+                long now = SystemClock.elapsedRealtime();
+                boolean locked = keyguard.isDeviceLocked();
+                if (Intent.ACTION_SCREEN_OFF.equals(event.getAction())) {
+                    interval.screenOff(now, locked);
+                } else if (Intent.ACTION_USER_PRESENT.equals(event.getAction())) {
+                    if (!locked) interval.unlocked(now, -1, false);
+                    else {
+                        // AOSP may publish USER_PRESENT before the binder snapshot changes.
+                        new android.os.Handler(context.getMainLooper()).postDelayed(() -> {
+                            if (power.isInteractive() && !keyguard.isDeviceLocked()) {
+                                interval.unlocked(SystemClock.elapsedRealtime(), -1, false);
+                            }
+                        }, 240L);
+                    }
+                } else if (locked) {
+                    interval.foundLocked(now);
+                } else {
+                    // Allow Keyguard time to settle on a non-locking short sleep.
+                    long pending = interval.offAt();
+                    if (pending != LockInterval.NONE) new android.os.Handler(context.getMainLooper()).postDelayed(() -> {
+                        if (interval.offAt() == pending && power.isInteractive()
+                                && !keyguard.isDeviceLocked() && !keyguard.isKeyguardLocked()) {
+                            interval.cancelPendingSleep();
+                        }
+                    }, 1600L);
+                }
             }
-        }, new android.content.IntentFilter(Intent.ACTION_USER_PRESENT));
+        }, screens);
+        DeviceLockEvents.subscribe(context, () -> {
+            long now = SystemClock.elapsedRealtime();
+            if (keyguard.isDeviceLocked()) {
+                interval.observedLocked(now);
+                context.sendBroadcast(new Intent(XposedConstants.ACTION_EARLY_UNLOCK)
+                        .setPackage("ax.nd.faceunlock")
+                        .putExtra(XposedConstants.EXTRA_LOCKED_AT, interval.lockedAt()));
+            } else {
+                interval.unlocked(now, -1, false);
+            }
+        });
 
         // The signed app performs matching, eye checks, PAD and mesh on the SAME frames.
         // Never grant persistent trust or mark RGB face authentication as strong.
@@ -209,19 +227,18 @@ public class Module implements IXposedHookLoadPackage {
                 long issued = intent.getLongExtra(XposedConstants.EXTRA_ISSUED, -1L);
                 long now = SystemClock.elapsedRealtime();
                 long verified = intent.getLongExtra(XposedConstants.EXTRA_VERIFIED, -1L);
-                boolean swipe = intent.getBooleanExtra(XposedConstants.EXTRA_SWIPE, false);
-                if (!UnlockPolicy.fresh(verified, issued, now, lastIssued, swipe)
+                if (!UnlockPolicy.fresh(verified, issued, now, lastIssued)
                         || !intent.getBooleanExtra(EXTRA_BYPASS_KEYGUARD, false)
                         || !context.getSystemService(android.os.UserManager.class).isUserUnlocked()
                         || !keyguard.isDeviceSecure()
                         || intent.getIntExtra(XposedConstants.EXTRA_USER, -1) != user
                         || !power.isInteractive() || !keyguard.isDeviceLocked() || !keyguard.isKeyguardLocked()
-                        || isTimedOutRequirePin() || isUserInLockdown(kum)) return false;
+                        || isUserInLockdown(kum)) return false;
+                interval.foundLocked(now);
+                if (interval.expired(now)) return false;
                 Object allowed = XposedHelpers.callMethod(kum, "isUnlockingWithBiometricAllowed", false);
                 if (!Boolean.TRUE.equals(allowed)) return false;
                 lastIssued = issued;
-                // Swipe mode submits only after the local, short-lived confirmation.
-                // Calling onFaceAuthenticated alone never guarantees dismissal on newer ROMs.
                 hookStatusBarBiometricUnlock(classLoader, statusBar, statusBarClass).unlock(intent);
             } catch (Throwable error) {
                 XposedBridge.log(error);
