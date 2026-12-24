@@ -16,6 +16,14 @@ object XposedConstants {
     const val SWIPE_CONTROL_UP = 5
     const val SWIPE_CONTROL_OBSERVED = 6
     const val EXTRA_SWIPE_CONTROL = "ax.nd.universalauth.swipe-control"
+    // Only non-sensitive capability flags are returned to the signed app.
+    const val EXTRA_SWIPE_PROTOCOL = "ax.nd.universalauth.swipe-protocol"
+    const val SWIPE_PROTOCOL = 2
+    const val EXTRA_CONTROL_STATUS = "ax.nd.universalauth.control-status"
+    const val CONTROL_OFF = 0
+    const val CONTROL_VERIFIED = 1
+    const val CONTROL_UNKNOWN = 2
+    const val CONTROL_CONFLICT = 3
     const val EXTRA_CONTROL_UID = "ax.nd.universalauth.control-uid"
     const val ACTION_UNLOCK_DEVICE = "ax.nd.universalauth.unlock-device"
     const val EXTRA_UNLOCK_MODE = "ax.nd.universalauth.unlock-device.unlock-mode"

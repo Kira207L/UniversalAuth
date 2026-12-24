@@ -12,7 +12,6 @@ import java.lang.reflect.Proxy;
 
 import ax.nd.universalauth.xposed.common.SwipeWindow;
 import ax.nd.universalauth.xposed.common.XposedConstants;
-import de.robv.android.xposed.XposedHelpers;
 
 /**
  * Read-only SystemUI animation observer. Uses the controller's existing callback
@@ -27,6 +26,17 @@ final class KeyguardSwipeObserver {
     private Runnable detach;
     private Runnable poll;
     private Bundle control;
+
+    static Bundle capabilities(int appUid) {
+        Bundle info = new Bundle();
+        info.putInt(XposedConstants.EXTRA_SWIPE_PROTOCOL, XposedConstants.SWIPE_PROTOCOL);
+        int status = appUid >= 0 ? XposedConstants.CONTROL_VERIFIED
+                : appUid == SwipeSender.DISABLED ? XposedConstants.CONTROL_OFF
+                : appUid == SwipeSender.CONFLICT ? XposedConstants.CONTROL_CONFLICT
+                : XposedConstants.CONTROL_UNKNOWN;
+        info.putInt(XposedConstants.EXTRA_CONTROL_STATUS, status);
+        return info;
+    }
 
     void clear() {
         main.removeCallbacks(expiry);
@@ -54,12 +64,6 @@ final class KeyguardSwipeObserver {
         return result;
     }
 
-    private static Object field(Object host, String name) {
-        if (host == null) return null;
-        try { return XposedHelpers.getObjectField(host, name); }
-        catch (Throwable unavailable) { return null; }
-    }
-
     private static Method callbackMethod(Class<?> type, String name, Class<?> callback) throws NoSuchMethodException {
         for (Method m : type.getMethods()) {
             if (m.getName().equals(name) && m.getParameterTypes().length == 1
@@ -81,11 +85,12 @@ final class KeyguardSwipeObserver {
     private void unsupported(SwipeWindow request, ResultReceiver result) {
         if (window != request || observedAt >= 0) return;
         removeListener();
-        if (control != null) {
-            result.send(XposedConstants.SWIPE_CONTROL_ONLY, control);
+        Bundle info = control;
+        if (info != null && info.containsKey(XposedConstants.EXTRA_SWIPE_CONTROL)) {
+            result.send(XposedConstants.SWIPE_CONTROL_ONLY, info);
         } else {
             clear();
-            result.send(XposedConstants.SWIPE_UNAVAILABLE, null);
+            result.send(XposedConstants.SWIPE_UNAVAILABLE, info);
         }
     }
 
@@ -95,22 +100,17 @@ final class KeyguardSwipeObserver {
         main.postDelayed(expiry, SwipeWindow.remaining(request.verifiedAt, SystemClock.elapsedRealtime()));
         // A private Binder endpoint is returned only to the approved, signed app.
         // A previous wake's endpoint cannot act on a replacement session.
+        control = capabilities(appUid);
         if (appUid >= 0) {
             Messenger channel = new Messenger(new Handler(main.getLooper(), message -> {
                 if (message.sendingUid == appUid && message.what == XposedConstants.SWIPE_CONTROL_UP)
                     observed(request, result, XposedConstants.SWIPE_CONTROL_OBSERVED);
                 return true;
             }));
-            control = new Bundle();
             control.putParcelable(XposedConstants.EXTRA_SWIPE_CONTROL, channel);
         }
         try {
-            Object controller = field(statusBar, "mKeyguardStateController");
-            if (controller == null)
-                controller = field(field(statusBar, "mBiometricUnlockController"), "mKeyguardStateController");
-            if (controller == null)
-                controller = field(field(statusBar, "mKeyguardUpdateMonitor"), "mKeyguardStateController");
-            subscribe(controller, request, result);
+            subscribe(SwipeControllerAccess.find(statusBar), request, result);
             if (poll != null) result.send(XposedConstants.SWIPE_LISTENING, control);
         } catch (Throwable unavailable) {
             unsupported(request, result);
@@ -120,16 +120,11 @@ final class KeyguardSwipeObserver {
     private void subscribe(Object controller, SwipeWindow request, ResultReceiver result) throws Exception {
         if (controller == null) throw new NoSuchMethodException();
         ClassLoader loader = controller.getClass().getClassLoader();
-        Class<?> type;
-        try {
-            type = loader.loadClass("com.android.systemui.statusbar.policy.KeyguardStateController");
-        } catch (ClassNotFoundException moved) {
-            type = controller.getClass();
-        }
-        Method amount = type.getMethod("getDismissAmount");
-        Method gesture = type.getMethod("isDismissingFromSwipe");
-        Method showing = type.getMethod("isShowing");
-        Method occluded = type.getMethod("isOccluded");
+        Class<?> type = controller.getClass();
+        Method amount = SwipeControllerAccess.getter(type, "getDismissAmount");
+        Method gesture = SwipeControllerAccess.getter(type, "isDismissingFromSwipe", "getDismissingFromSwipe");
+        Method showing = SwipeControllerAccess.getter(type, "isShowing", "getShowing");
+        Method occluded = SwipeControllerAccess.getter(type, "isOccluded", "getOccluded");
         SwipeProgress progress = new SwipeProgress();
         Runnable sample = () -> {
             if (window != request || poll == null) return;
@@ -157,8 +152,9 @@ final class KeyguardSwipeObserver {
             }
         };
         try {
-            subscribeCallback(controller, type, loader, sample);
-        } catch (ReflectiveOperationException | RuntimeException noCallback) {
+            Class<?> api = loader.loadClass("com.android.systemui.statusbar.policy.KeyguardStateController");
+            if (api.isInstance(controller)) subscribeCallback(controller, api, loader, sample);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError noCallback) {
             // Keep the passive sampler. If registration partially succeeded,
             // detach still holds the corresponding cleanup operation.
         }

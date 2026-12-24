@@ -25,11 +25,16 @@ public class SwipeChannelTest {
     private final LinkedBlockingQueue<Integer> replies = new LinkedBlockingQueue<>();
     private final ResultReceiver result = new ResultReceiver(new Handler(Looper.getMainLooper())) {
         @Override protected void onReceiveResult(int code, Bundle data) {
-            if (data != null) endpoint = data.getParcelable(EXTRA_SWIPE_CONTROL);
+            if (data != null) {
+                endpoint = data.getParcelable(EXTRA_SWIPE_CONTROL);
+                protocol = data.getInt(EXTRA_SWIPE_PROTOCOL);
+                controlStatus = data.getInt(EXTRA_CONTROL_STATUS, -1);
+            }
             replies.offer(code);
         }
     };
     private volatile Messenger endpoint;
+    private volatile int protocol, controlStatus;
     private long start;
 
     private void main(Runnable block) {
@@ -41,6 +46,8 @@ public class SwipeChannelTest {
         endpoint = null;
         main(() -> observer.watch(new Object(), new SwipeWindow(start, start, 0), result, uid));
         assertEquals(Integer.valueOf(SWIPE_CONTROL_ONLY), replies.poll(1, TimeUnit.SECONDS));
+        assertEquals(SWIPE_PROTOCOL, protocol);
+        assertEquals(CONTROL_VERIFIED, controlStatus);
         assertNotNull(endpoint);
         return endpoint;
     }
@@ -52,6 +59,25 @@ public class SwipeChannelTest {
             success.set(observer.consume(start, now, now, 0));
         });
         return success.get();
+    }
+
+    @Test public void filteredPackageUsesSharedAndroidIdentity() throws Exception {
+        int me = Process.myUid();
+        Messenger channel = watch(SwipeSender.resolve(me, me, SwipeSender.PACKAGE, -1));
+        channel.send(Message.obtain(null, SWIPE_CONTROL_UP));
+        assertEquals(Integer.valueOf(SWIPE_CONTROL_OBSERVED), replies.poll(1, TimeUnit.SECONDS));
+        assertTrue(consume());
+    }
+
+    @Test public void missingSenderAndDisabledControlHaveDistinctDiagnoses() throws Exception {
+        for (int uid : new int[]{SwipeSender.DISABLED, SwipeSender.UNKNOWN}) {
+            start = SystemClock.elapsedRealtime();
+            main(() -> observer.watch(new Object(), new SwipeWindow(start, start, 0), result, uid));
+            assertEquals(Integer.valueOf(SWIPE_UNAVAILABLE), replies.poll(1, TimeUnit.SECONDS));
+            assertEquals(uid == SwipeSender.DISABLED ? CONTROL_OFF : CONTROL_UNKNOWN, controlStatus);
+            assertNull(endpoint);
+            assertFalse(consume());
+        }
     }
 
     @After public void clear() { main(observer::clear); }

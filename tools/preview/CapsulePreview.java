@@ -108,7 +108,7 @@ public class CapsulePreview {
 
         if (s.remaining > 0) {
             float rr = L.glyphR * 1.23f;
-            g.setColor(new Color(1, 1, 1, clamp(alpha * (178 + 44 * s.wave) / 255)));
+            g.setColor(new Color(1, 1, 1, clamp(alpha)));
             g.setStroke(new BasicStroke(.8f * DENSITY, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
             g.draw(new java.awt.geom.Arc2D.Float(L.glyphU - rr, L.glyphV - rr, rr*2, rr*2,
                     90 + (float) Math.toDegrees(theta), -360 * s.remaining, java.awt.geom.Arc2D.OPEN));

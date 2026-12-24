@@ -16,7 +16,7 @@ object UnlockReceiver {
     private val TAG = UnlockReceiver::class.simpleName
     private val ATTACH_KEY = "${UnlockReceiver::class.qualifiedName}.attach-key"
 
-    fun setup(context: Context, attachTo: Any, exec: (intent: Intent) -> Boolean): BroadcastReceiver {
+    fun setup(context: Context, attachTo: Any, exec: (intent: Intent, receiver: BroadcastReceiver) -> Boolean): BroadcastReceiver {
         val intentFilter = IntentFilter(ACTION_UNLOCK_DEVICE).apply {
             addAction(ACTION_WAIT_FOR_SWIPE)
             addAction(ACTION_CONFIRM_SWIPE)
@@ -25,7 +25,7 @@ object UnlockReceiver {
             override fun onReceive(context: Context, intent: Intent) {
                 if (!isOrderedBroadcast || !intentFilter.hasAction(intent.action)) return
                 try {
-                    resultCode = if (exec(intent)) android.app.Activity.RESULT_OK
+                    resultCode = if (exec(intent, this)) android.app.Activity.RESULT_OK
                         else android.app.Activity.RESULT_FIRST_USER
                 } catch (throwable: Throwable) {
                     Log.e(TAG, "Failed to unlock device!", throwable)

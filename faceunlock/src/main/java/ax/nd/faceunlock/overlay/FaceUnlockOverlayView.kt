@@ -260,26 +260,27 @@ class FaceUnlockOverlayView(context: Context, motionStyle: Int = UnlockMotion.CL
         ensureRunning()
     }
 
-    private var swipeUnavailable = false
     private var afterOpening: (() -> Unit)? = null
 
-    fun prepareLock(verified: Long = 0L) {
+    fun prepareLock() {
         if (phase != Phase.SCANNING || !capsuleEnabled || retracting) return
-        waitingSince = verified
         engage.setTarget(0f)
         opening.prepare()
         ensureRunning()
     }
 
-    fun markSwipeUnavailable() {
-        if (waitingSince > 0L) swipeUnavailable = true
+    // Arm only once the system has acknowledged a usable route. Use the
+    // original match time so a delayed acknowledgement never extends it.
+    fun showCountdown(verified: Long) {
+        if (retracting || verified <= 0L) return
+        waitingSince = verified
+        ensureRunning()
     }
 
     // Android has already unlocked the device. The remaining countdown is
     // display-only, and must not cause another dismissal or success sound.
     fun showSystemUnlocked() {
         if (waitingSince == 0L || retracting || phase == Phase.SUCCESS) return
-        swipeUnavailable = false
         phase = Phase.SUCCESS
         opening.start(clock, true)
         ensureRunning()
@@ -287,7 +288,6 @@ class FaceUnlockOverlayView(context: Context, motionStyle: Int = UnlockMotion.CL
 
     fun stopWaiting() {
         waitingSince = 0L
-        swipeUnavailable = false
     }
 
     fun playOpening(drawn: () -> Unit, onFinished: () -> Unit) {
@@ -531,9 +531,9 @@ class FaceUnlockOverlayView(context: Context, motionStyle: Int = UnlockMotion.CL
 
             if (remaining > 0f) {
                 val r = geo.glyphR * 1.23f
-                ringPaint.color = if (swipeUnavailable) 0xffffbf69.toInt() else Color.WHITE
+                ringPaint.color = Color.WHITE
                 ringPaint.strokeCap = Paint.Cap.ROUND
-                ringPaint.alpha = (contentAlpha * (178f + 44f * wave)).toInt().coerceIn(0, 255)
+                ringPaint.alpha = (contentAlpha * 255f).toInt().coerceIn(0, 255)
                 canvas.drawArc(geo.glyphU - r, geo.glyphV - r, geo.glyphU + r, geo.glyphV + r,
                     -90f - theta, 360f * remaining, false, ringPaint)
             }

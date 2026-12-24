@@ -398,7 +398,7 @@ class MainActivity : AppCompatActivity() {
 
         lockBehaviorGroup.addView(createSysToggleRow(
             title = "الدخول مباشرة بعد التعرّف",
-            subtitle = "عند إيقافه اسحب لأعلى خلال ٥ ثوانٍ من التعرّف. الحلقة الكهرمانية تعني تعذّر التأكيد. قد يطلب النظام الرمز",
+            subtitle = "عند إيقافه اسحب لأعلى قبل انتهاء العدّاد الأبيض. تظل مهلة التأكيد ٥ ثوانٍ من التعرّف",
             initialVal = sysPrefs.bypassKeyguard,
             onChanged = {
                 sysPrefs.bypassKeyguard = it

@@ -57,6 +57,7 @@ object WakeReport {
     fun matched(at: Long) { match = at }
     fun accepted(at: Long) { accepted = at }
     fun swipeListening(native: Boolean, control: Boolean) {
+        result = "تم التعرّف. اسحب قبل انتهاء العدّاد"
         swipeSupport = when {
             native && control -> "استماع لحركة النظام مع زر السحب"
             control -> "زر السحب متاح. إشارة النظام غير متاحة"

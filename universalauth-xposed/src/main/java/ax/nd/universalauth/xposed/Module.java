@@ -183,6 +183,15 @@ public class Module implements IXposedHookLoadPackage {
             @Override public void onReceive(Context ctx, Intent event) {
                 long now = SystemClock.elapsedRealtime();
                 boolean locked = keyguard.isDeviceLocked();
+                if (kum != null && (Intent.ACTION_SCREEN_OFF.equals(event.getAction())
+                        || Intent.ACTION_USER_PRESENT.equals(event.getAction()))) {
+                    // The early wake hint is optional and must never prevent session cleanup.
+                    try {
+                        XposedHelpers.setAdditionalInstanceField(kum, KEYGUARD_UPDATE_MONITOR_LAST_MODE, false);
+                    } catch (RuntimeException | LinkageError unavailable) {
+                        XposedBridge.log(unavailable);
+                    }
+                }
                 if (Intent.ACTION_SCREEN_OFF.equals(event.getAction())) {
                     swipe.clear();
                     interval.screenOff(now, locked);
@@ -226,7 +235,7 @@ public class Module implements IXposedHookLoadPackage {
 
         // The signed app performs matching, eye checks, PAD and mesh on the SAME frames.
         // Never grant persistent trust or mark RGB face authentication as strong.
-        UnlockReceiver.INSTANCE.setup(context, statusBar, intent -> {
+        UnlockReceiver.INSTANCE.setup(context, statusBar, (intent, receiver) -> {
             try {
                 int user = Util.INSTANCE.getCurrentUser();
                 long issued = intent.getLongExtra(XposedConstants.EXTRA_ISSUED, -1L);
@@ -237,7 +246,8 @@ public class Module implements IXposedHookLoadPackage {
                 if (confirming) {
                     if (!swipe.consume(verified, issued, now, user)) return false;
                 } else if (!UnlockPolicy.fresh(verified, issued, now, lastIssued)) return false;
-                if (waiting == intent.getBooleanExtra(EXTRA_BYPASS_KEYGUARD, false)
+                if (!intent.hasExtra(EXTRA_BYPASS_KEYGUARD)
+                        || waiting == intent.getBooleanExtra(EXTRA_BYPASS_KEYGUARD, false)
                         || !context.getSystemService(android.os.UserManager.class).isUserUnlocked()
                         || !keyguard.isDeviceSecure()
                         || intent.getIntExtra(XposedConstants.EXTRA_USER, -1) != user
@@ -253,14 +263,32 @@ public class Module implements IXposedHookLoadPackage {
                             : intent.getParcelableExtra(XposedConstants.EXTRA_SWIPE_CALLBACK);
                     if (callback == null) return false;
                     lastIssued = issued;
-                    int controlUid = -1;
+                    int controlUid = SwipeSender.DISABLED;
                     if (intent.getBooleanExtra(XposedConstants.EXTRA_SWIPE_CONTROL, false)) {
+                        int senderUid = -1;
+                        String senderName = null;
+                        if (Build.VERSION.SDK_INT >= 34) {
+                            try {
+                                senderUid = receiver.getSentFromUid();
+                                senderName = receiver.getSentFromPackage();
+                            } catch (SecurityException | LinkageError unavailable) {
+                                // A ROM without sender metadata still requires a verified package UID.
+                            }
+                        }
+                        int installedUid = -1;
                         try {
-                            int uid = context.getPackageManager().getPackageUid("ax.nd.faceunlock", 0);
-                            if (uid == intent.getIntExtra(XposedConstants.EXTRA_CONTROL_UID, -1))
-                                controlUid = uid;
+                            installedUid = context.getPackageManager().getPackageUid(SwipeSender.PACKAGE, 0);
                         } catch (android.content.pm.PackageManager.NameNotFoundException | SecurityException ignored) {
-                            // Retain the native swipe only when we cannot establish the app UID.
+                            // On a filtered ROM the OS-provided package AND uid must both match.
+                        }
+                        controlUid = SwipeSender.resolve(
+                                intent.getIntExtra(XposedConstants.EXTRA_CONTROL_UID, -1),
+                                senderUid, senderName, installedUid);
+                        if (controlUid == SwipeSender.CONFLICT) {
+                            swipe.clear();
+                            callback.send(XposedConstants.SWIPE_UNAVAILABLE,
+                                    KeyguardSwipeObserver.capabilities(controlUid));
+                            return false;
                         }
                     }
                     swipe.watch(statusBar, new SwipeWindow(verified, issued, user), callback, controlUid);

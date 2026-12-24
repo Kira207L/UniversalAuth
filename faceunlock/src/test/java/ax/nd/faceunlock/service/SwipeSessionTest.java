@@ -29,7 +29,7 @@ public class SwipeSessionTest {
         }
     }
 
-    @Test public void unsupportedOrRejectedSessionKeepsRingButCanNeverSubmit() {
+    @Test public void unsupportedOrRejectedSessionCanNeverSubmit() {
         SwipeSession s=session();
         s.unavailable();
         s.approve();s.listening();s.observed();
@@ -37,7 +37,19 @@ public class SwipeSessionTest {
         assertEquals(END,tick(s,6000));
     }
 
-    @Test public void missingReplyCannotGrantAnythingOrEraseCountdown() {
+    @Test public void losingTheOnlyRouteClosesEvenAnApprovedSession() {
+        SwipeSession s=session();
+        s.listening();s.approve();
+        assertEquals(READY,tick(s,1100));
+        s.unavailable();
+        assertEquals(UNAVAILABLE,tick(s,1101));
+        s.observed();s.listening();s.approve();
+        assertEquals(UNAVAILABLE,tick(s,1200));
+        s.cancel();
+        assertEquals(END,tick(s,1201));
+    }
+
+    @Test public void missingReplyCannotGrantAnything() {
         SwipeSession s=session();
         s.observed();s.listening();
         assertEquals(CONNECTING,tick(s,2499));

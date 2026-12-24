@@ -405,7 +405,10 @@ class LockscreenFaceAuthService :
         }
         if (display.rotation != overlayRotation && swipeControl != null) {
             removeControl()
-            pendingSwipe?.let { if (it.state() == State.READY) showControl(it) }
+            pendingSwipe?.let {
+                if (it.state() == State.READY && !showControl(it) && !nativeListening)
+                    endUnavailableSwipe("تعذّر عرض زر السحب بعد التدوير")
+            }
         }
         updateOverlayRotation(display.rotation)
     }
@@ -755,7 +758,7 @@ class LockscreenFaceAuthService :
         }
         val control = SwipeControl(this) {
             if (pendingSwipe === session && session.state() == State.READY &&
-                endpoint === controlEndpoint && swipeControl != null) {
+                endpoint == controlEndpoint && swipeControl != null) {
                 removeControl()
                 if (!lockedAndAwake() || prefs.bypassKeyguard ||
                     SwipeWindow.remaining(session.verifiedAt, SystemClock.elapsedRealtime()) == 0L ||
@@ -780,6 +783,12 @@ class LockscreenFaceAuthService :
     }
 
     private val checkSwipe = Runnable { refreshSwipe() }
+
+    private fun endUnavailableSwipe(reason: String? = null) {
+        if (reason != null) WakeReport.swipeUnavailable(reason)
+        clearSwipe()
+        hide(animated = true)
+    }
 
     private fun refreshSwipe() {
         val session = pendingSwipe ?: return
@@ -815,22 +824,23 @@ class LockscreenFaceAuthService :
                 // No second dismissal. Native Keyguard owns the swipe and any
                 // subsequent lock. Retain only the non-interactive ring.
                 WakeReport.status("فتح أندرويد الجهاز وشاشة القفل تنتظر السحب")
+                overlay?.showCountdown(session.verifiedAt)
                 overlay?.showSystemUnlocked()
                 rememberPresent()
             }
             State.UNAVAILABLE -> {
-                removeControl()
-                controlEndpoint = null
-                overlay?.markSwipeUnavailable()
-                if (before != state) WakeReport.swipeUnavailable("تأخّر ردّ واجهة النظام")
+                // Preserve the actual reason. No five-second timeout on a dead channel.
+                endUnavailableSwipe(if (before != state) "تأخّر ردّ واجهة النظام" else null)
+                return
             }
             State.READY -> if (before != state) {
                 val hasControl = showControl(session)
                 if (!nativeListening && !hasControl) {
-                    session.unavailable()
-                    overlay?.markSwipeUnavailable()
-                    WakeReport.swipeUnavailable("تعذّر عرض زر السحب ولم تصل إشارة من النظام")
-                } else WakeReport.swipeListening(nativeListening, hasControl)
+                    endUnavailableSwipe("تعذّر عرض زر السحب ولم تصل إشارة من النظام")
+                    return
+                }
+                overlay?.showCountdown(session.verifiedAt)
+                WakeReport.swipeListening(nativeListening, hasControl)
             }
             else -> Unit
         }
@@ -854,7 +864,7 @@ class LockscreenFaceAuthService :
         val session = SwipeSession(verified, issued, user)
         val scan = generation
         pendingSwipe = session
-        WakeReport.status("تم التعرّف. اسحب خلال خمس ثوانٍ")
+        WakeReport.status("تم التعرّف. جارٍ التحقّق من إتاحة السحب")
         val allowControl = smartPrefs().getBoolean(SwipeControl.KEY_ENABLED, true)
         if (!capsuleOn) {
             capsuleOn = true
@@ -871,7 +881,7 @@ class LockscreenFaceAuthService :
             forceImmediateCleanup()
             return
         }
-        overlay?.prepareLock(verified)
+        overlay?.prepareLock()
         fun current() = generation == scan && pendingSwipe === session &&
             session.state() != State.SYSTEM_OPEN && session.state() != State.UNAVAILABLE
         fun unavailable(reason: String) {
@@ -881,6 +891,8 @@ class LockscreenFaceAuthService :
         val callback = object : android.os.ResultReceiver(handler) {
             override fun onReceiveResult(code: Int, data: android.os.Bundle?) {
                 if (!current()) return
+                val controlStatus = data?.getInt(XposedConstants.EXTRA_CONTROL_STATUS, -1) ?: -1
+                val currentProtocol = data?.getInt(XposedConstants.EXTRA_SWIPE_PROTOCOL) == XposedConstants.SWIPE_PROTOCOL
                 when (code) {
                     XposedConstants.SWIPE_LISTENING, XposedConstants.SWIPE_CONTROL_ONLY -> {
                         nativeListening = code == XposedConstants.SWIPE_LISTENING
@@ -888,15 +900,25 @@ class LockscreenFaceAuthService :
                         val channel = if (allowControl) runCatching {
                             data?.getParcelable<android.os.Messenger>(XposedConstants.EXTRA_SWIPE_CONTROL)
                         }.getOrNull() else null
+                        if (channel != controlEndpoint) removeControl()
                         controlEndpoint = channel
-                        if (!nativeListening && channel == null) unavailable("لا توجد قناة سحب متوافقة")
+                        if (!nativeListening && channel == null) unavailable("تعذّر استقبال قناة زر السحب")
                         else {
                             session.listening()
-                            if (session.state() == State.READY)
-                                WakeReport.swipeListening(nativeListening, swipeControl != null)
+                            if (session.state() == State.READY) {
+                                val hasControl = showControl(session)
+                                if (!nativeListening && !hasControl) unavailable("توقفت إشارة النظام وتعذّر عرض الزر")
+                                else WakeReport.swipeListening(nativeListening, hasControl)
+                            }
                         }
                     }
-                    XposedConstants.SWIPE_UNAVAILABLE -> unavailable("الروم لا يوفّر إشارة السحب. راجع خيار زر السحب وإصدار الوحدة")
+                    XposedConstants.SWIPE_UNAVAILABLE -> unavailable(when {
+                        !currentProtocol -> "لم تؤكّد الوحدة المحمّلة دعم الإصدار الجديد. حدّث الملفين وأعد التشغيل"
+                        controlStatus == XposedConstants.CONTROL_OFF -> "لا توجد إشارة سحب من النظام وزر السحب معطّل"
+                        controlStatus == XposedConstants.CONTROL_CONFLICT -> "رفضت الوحدة الطلب لاختلاف هوية التطبيق"
+                        controlStatus == XposedConstants.CONTROL_UNKNOWN -> "تعذّر تأكيد هوية التطبيق لإنشاء زر السحب"
+                        else -> "لا توجد قناة سحب فعّالة"
+                    })
                     XposedConstants.SWIPE_OBSERVED -> session.observed()
                     XposedConstants.SWIPE_CONTROL_OBSERVED -> if (controlEndpoint != null) {
                         usedControl = true
@@ -930,7 +952,15 @@ class LockscreenFaceAuthService :
                 putExtra(XposedConstants.EXTRA_CONTROL_UID, android.os.Process.myUid())
                 putExtra(XposedConstants.EXTRA_SWIPE_CALLBACK, callback.forSystemUi())
             }
-            sendOrderedBroadcast(request, null, response, handler, Activity.RESULT_CANCELED, null, null)
+            if (Build.VERSION.SDK_INT >= 34 && allowControl) {
+                // Scope the platform-supplied identity to the existing permission-protected
+                // SystemUI request. Never derive a Messenger UID from intent extras alone.
+                val options = android.app.BroadcastOptions.makeBasic().setShareIdentityEnabled(true)
+                sendOrderedBroadcast(request, null, options.toBundle(), response, handler,
+                    Activity.RESULT_CANCELED, null, null)
+            } else {
+                sendOrderedBroadcast(request, null, response, handler, Activity.RESULT_CANCELED, null, null)
+            }
         } catch (_: SecurityException) {
             unavailable("رفض أندرويد إذن انتظار السحب")
         } catch (_: RuntimeException) {
