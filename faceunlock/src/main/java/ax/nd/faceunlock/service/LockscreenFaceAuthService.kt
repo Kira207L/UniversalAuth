@@ -41,6 +41,7 @@ import ax.nd.faceunlock.util.Util
 import ax.nd.universalauth.xposed.common.DeviceLockEvents
 import ax.nd.universalauth.xposed.common.LockInterval
 import ax.nd.faceunlock.overlay.CapsuleGeometry
+import ax.nd.faceunlock.service.SwipeSession.Route
 import ax.nd.faceunlock.service.SwipeSession.State
 import ax.nd.universalauth.xposed.common.SwipeWindow
 import ax.nd.universalauth.xposed.common.UnlockPolicy
@@ -149,8 +150,6 @@ class LockscreenFaceAuthService :
     private var pendingSwipe: SwipeSession? = null
     private var swipeControl: SwipeControl? = null
     private var controlEndpoint: android.os.Messenger? = null
-    private var nativeListening = false
-    private var usedControl = false
     private var openingFinished = false
     private var pendingDismissal: Dismissal? = null
     // Avoid synchronous Keyguard binder calls on every render frame.
@@ -406,7 +405,7 @@ class LockscreenFaceAuthService :
         if (display.rotation != overlayRotation && swipeControl != null) {
             removeControl()
             pendingSwipe?.let {
-                if (it.state() == State.READY && !showControl(it) && !nativeListening)
+                if (it.state() == State.READY && it.route() == Route.CONTROL && !showControl(it))
                     endUnavailableSwipe("تعذّر عرض زر السحب بعد التدوير")
             }
         }
@@ -636,6 +635,11 @@ class LockscreenFaceAuthService :
         clearSwipe()
         cancelDismissal()
         showingSuccess = false
+        detachOverlay()
+    }
+
+    // Finishing the match animation must not cancel the pending Keyguard swipe.
+    private fun detachOverlay() {
         if (!overlayAdded) return
         try {
             overlay?.let { WakeReport.frameGap(it.largestGapNanos, it.openingGapNanos) }
@@ -784,13 +788,28 @@ class LockscreenFaceAuthService :
 
     private val checkSwipe = Runnable { refreshSwipe() }
 
+    private fun showFallback(session: SwipeSession): Boolean {
+        // A ROM may lose its native observer after the match animation started.
+        // Rebuild the countdown from the original verification time in that case.
+        if (!capsuleOn) {
+            detachOverlay()
+            capsuleOn = true
+        }
+        if (!overlayAdded) ensureOverlay()
+        val view = overlay ?: return false
+        if (!showControl(session)) return false
+        view.prepareLock()
+        view.showCountdown(session.verifiedAt)
+        return true
+    }
+
     private fun endUnavailableSwipe(reason: String? = null) {
         if (reason != null) WakeReport.swipeUnavailable(reason)
         clearSwipe()
         hide(animated = true)
     }
 
-    private fun refreshSwipe() {
+    private fun refreshSwipe(routeChanged: Boolean = false) {
         val session = pendingSwipe ?: return
         handler?.removeCallbacks(checkSwipe)
         val now = SystemClock.elapsedRealtime()
@@ -802,7 +821,7 @@ class LockscreenFaceAuthService :
             manager?.isKeyguardLocked == true, locked, !interval.expired(now) && !prefs.bypassKeyguard)
         when (state) {
             State.SUBMIT -> {
-                WakeReport.swiped(usedControl)
+                WakeReport.swiped(session.route() == Route.CONTROL)
                 clearSwipe()
                 requestDismissal(session.verifiedAt, true)
                 return
@@ -818,29 +837,33 @@ class LockscreenFaceAuthService :
                 hide(animated = true)
                 return
             }
-            State.SYSTEM_OPEN -> if (before != state) {
-                removeControl()
-                controlEndpoint = null
-                // No second dismissal. Native Keyguard owns the swipe and any
-                // subsequent lock. Retain only the non-interactive ring.
+            State.SYSTEM_OPEN -> {
+                // Android already unlocked. Leave dismissal entirely to Keyguard.
+                clearSwipe()
                 WakeReport.status("فتح أندرويد الجهاز وشاشة القفل تنتظر السحب")
-                overlay?.showCountdown(session.verifiedAt)
-                overlay?.showSystemUnlocked()
                 rememberPresent()
+                playOpening()
+                if (openingFinished) removeOverlay()
+                return
             }
             State.UNAVAILABLE -> {
                 // Preserve the actual reason. No five-second timeout on a dead channel.
                 endUnavailableSwipe(if (before != state) "تأخّر ردّ واجهة النظام" else null)
                 return
             }
-            State.READY -> if (before != state) {
-                val hasControl = showControl(session)
-                if (!nativeListening && !hasControl) {
+            State.READY -> if (before != state || routeChanged) {
+                val native = session.route() == Route.KEYGUARD
+                if (native) {
+                    // As in FaceUnlock 1.10, finish the match feedback now and
+                    // leave the notification screen unobstructed until the swipe.
+                    removeControl()
+                    overlay?.stopWaiting()
+                    playOpening()
+                } else if (!showFallback(session)) {
                     endUnavailableSwipe("تعذّر عرض زر السحب ولم تصل إشارة من النظام")
                     return
                 }
-                overlay?.showCountdown(session.verifiedAt)
-                WakeReport.swipeListening(nativeListening, hasControl)
+                WakeReport.swipeListening(native)
             }
             else -> Unit
         }
@@ -850,8 +873,6 @@ class LockscreenFaceAuthService :
     private fun clearSwipe() {
         removeControl()
         controlEndpoint = null
-        usedControl = false
-        nativeListening = false
         handler?.removeCallbacks(checkSwipe)
         pendingSwipe?.cancel()
         pendingSwipe = null
@@ -866,21 +887,7 @@ class LockscreenFaceAuthService :
         pendingSwipe = session
         WakeReport.status("تم التعرّف. جارٍ التحقّق من إتاحة السحب")
         val allowControl = smartPrefs().getBoolean(SwipeControl.KEY_ENABLED, true)
-        if (!capsuleOn) {
-            capsuleOn = true
-            overlay?.let { view ->
-                fullSurface = false
-                layoutOverlay(view, getCurrentDisplayRotation())
-                runCatching { windowManager?.updateViewLayout(view, overlayParams) }
-                view.show()
-            }
-        }
-        if (!overlayAdded) ensureOverlay()
-        if (!overlayAdded || overlay == null) {
-            WakeReport.status("تعذّر عرض عدّاد السحب")
-            forceImmediateCleanup()
-            return
-        }
+        if (capsuleOn && !overlayAdded) ensureOverlay()
         overlay?.prepareLock()
         fun current() = generation == scan && pendingSwipe === session &&
             session.state() != State.SYSTEM_OPEN && session.state() != State.UNAVAILABLE
@@ -891,25 +898,29 @@ class LockscreenFaceAuthService :
         val callback = object : android.os.ResultReceiver(handler) {
             override fun onReceiveResult(code: Int, data: android.os.Bundle?) {
                 if (!current()) return
+                val previousRoute = session.route()
+                val previousEndpoint = controlEndpoint
                 val controlStatus = data?.getInt(XposedConstants.EXTRA_CONTROL_STATUS, -1) ?: -1
                 val currentProtocol = data?.getInt(XposedConstants.EXTRA_SWIPE_PROTOCOL) == XposedConstants.SWIPE_PROTOCOL
                 when (code) {
-                    XposedConstants.SWIPE_LISTENING, XposedConstants.SWIPE_CONTROL_ONLY -> {
-                        nativeListening = code == XposedConstants.SWIPE_LISTENING
+                    XposedConstants.SWIPE_LISTENING -> {
+                        controlEndpoint = null
+                        session.listening(Route.KEYGUARD)
+                    }
+                    XposedConstants.SWIPE_CONTROL_ONLY -> {
                         @Suppress("DEPRECATION")
                         val channel = if (allowControl) runCatching {
                             data?.getParcelable<android.os.Messenger>(XposedConstants.EXTRA_SWIPE_CONTROL)
                         }.getOrNull() else null
                         if (channel != controlEndpoint) removeControl()
                         controlEndpoint = channel
-                        if (!nativeListening && channel == null) unavailable("تعذّر استقبال قناة زر السحب")
+                        if (channel == null) unavailable("تعذّر استقبال قناة زر السحب")
                         else {
-                            session.listening()
-                            if (session.state() == State.READY) {
-                                val hasControl = showControl(session)
-                                if (!nativeListening && !hasControl) unavailable("توقفت إشارة النظام وتعذّر عرض الزر")
-                                else WakeReport.swipeListening(nativeListening, hasControl)
+                            if (previousRoute == Route.KEYGUARD && session.state() == State.READY) {
+                                detachOverlay()
+                                openingFinished = true
                             }
+                            session.listening(Route.CONTROL)
                         }
                     }
                     XposedConstants.SWIPE_UNAVAILABLE -> unavailable(when {
@@ -919,14 +930,13 @@ class LockscreenFaceAuthService :
                         controlStatus == XposedConstants.CONTROL_UNKNOWN -> "تعذّر تأكيد هوية التطبيق لإنشاء زر السحب"
                         else -> "لا توجد قناة سحب فعّالة"
                     })
-                    XposedConstants.SWIPE_OBSERVED -> session.observed()
+                    XposedConstants.SWIPE_OBSERVED -> session.observed(Route.KEYGUARD)
                     XposedConstants.SWIPE_CONTROL_OBSERVED -> if (controlEndpoint != null) {
-                        usedControl = true
-                        session.observed()
+                        session.observed(Route.CONTROL)
                     }
                     else -> return
                 }
-                refreshSwipe()
+                refreshSwipe(previousRoute != session.route() || previousEndpoint != controlEndpoint)
             }
         }
         val response = object : BroadcastReceiver() {
@@ -1050,15 +1060,17 @@ class LockscreenFaceAuthService :
         }
     }
 
-    // SystemUI has started the transition. Keep the outcome independent
-    // of animation completion, even if the device takes longer to confirm.
+    // The native swipe can arrive during the animation or after it retracts.
+    // Neither the swipe nor an independent system unlock should replay it.
     private fun playOpening() {
+        if (openingFinished) return
         val view = overlay
         if (capsuleOn && overlayAdded && view != null) {
             view.playOpening({ WakeReport.openDrawn() }) {
                 if (overlay === view) {
                     openingFinished = true
-                    if (pendingDismissal == null) removeOverlay()
+                    if (pendingSwipe != null) detachOverlay()
+                    else if (pendingDismissal == null) removeOverlay()
                 }
             }
         } else openingFinished = true

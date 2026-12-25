@@ -277,15 +277,6 @@ class FaceUnlockOverlayView(context: Context, motionStyle: Int = UnlockMotion.CL
         ensureRunning()
     }
 
-    // Android has already unlocked the device. The remaining countdown is
-    // display-only, and must not cause another dismissal or success sound.
-    fun showSystemUnlocked() {
-        if (waitingSince == 0L || retracting || phase == Phase.SUCCESS) return
-        phase = Phase.SUCCESS
-        opening.start(clock, true)
-        ensureRunning()
-    }
-
     fun stopWaiting() {
         waitingSince = 0L
     }

@@ -398,7 +398,7 @@ class MainActivity : AppCompatActivity() {
 
         lockBehaviorGroup.addView(createSysToggleRow(
             title = "الدخول مباشرة بعد التعرّف",
-            subtitle = "عند إيقافه اسحب لأعلى قبل انتهاء العدّاد الأبيض. تظل مهلة التأكيد ٥ ثوانٍ من التعرّف",
+            subtitle = "عند إيقافه تبقى شاشة القفل لقراءة الإشعارات. اسحب لأعلى خلال ٥ ثوانٍ من التعرّف للدخول",
             initialVal = sysPrefs.bypassKeyguard,
             onChanged = {
                 sysPrefs.bypassKeyguard = it
@@ -409,7 +409,7 @@ class MainActivity : AppCompatActivity() {
 
         lockBehaviorGroup.addView(createSmartToggleRow(
             title = "زر السحب بعد التعرّف",
-            subtitle = "يظهر فقط عند تعطيل الدخول المباشر. ابدأ السحبة من الزر إذا كانت سحبة الشاشة العادية تطلب الرمز",
+            subtitle = "يظهر الزر والعدّاد فقط إذا تعذّر رصد سحبة شاشة القفل. ابدأ السحب من الزر للدخول",
             key = SwipeControl.KEY_ENABLED,
             defaultVal = true
         ))

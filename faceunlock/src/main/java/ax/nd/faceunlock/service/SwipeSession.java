@@ -4,17 +4,19 @@ import ax.nd.universalauth.xposed.common.SwipeWindow;
 import ax.nd.universalauth.xposed.common.UnlockPolicy;
 
 /**
- * Main-thread lifetime of the ring. Its display can outlive the permission to
- * submit a match. Only a fresh, approved request AND a SystemUI swipe can use it.
+ * A verified match can outlive its animation. Only an approved request and
+ * a swipe on the selected route can submit it while Keyguard is showing.
  */
 public final class SwipeSession {
     public enum State { CONNECTING, READY, UNAVAILABLE, SYSTEM_OPEN, SUBMIT, END }
+    public enum Route { KEYGUARD, CONTROL }
 
     public final long verifiedAt;
     private final long startedAt;
     private final int user;
     private final SwipeWindow ticket;
-    private boolean approved, listening, gesture;
+    private boolean approved;
+    private Route route, gesture;
     private State state = State.CONNECTING;
 
     public SwipeSession(long verifiedAt, long issued, int user) {
@@ -27,8 +29,14 @@ public final class SwipeSession {
 
     public State state() { return state; }
     public void approve() { approved = true; }
-    public void listening() { listening = true; }
-    public void observed() { gesture = true; }
+    public Route route() { return route; }
+    public void listening(Route next) {
+        if (route != null && route != next) gesture = null;
+        route = next;
+    }
+    public void observed(Route source) {
+        if (route == null || route == source) gesture = source;
+    }
 
     public void unavailable() {
         if (state == State.CONNECTING || state == State.READY) finish(State.UNAVAILABLE);
@@ -55,9 +63,9 @@ public final class SwipeSession {
         // UI thread missed its scheduled timeout during an extended stall.
         if (state == State.CONNECTING && !UnlockPolicy.fresh(verifiedAt, startedAt, now, 0))
             return finish(State.UNAVAILABLE);
-        if (approved && listening) {
+        if (approved && route != null) {
             state = State.READY;
-            if (gesture) return finish(ticket.consume(verifiedAt, now, now, user)
+            if (gesture == route) return finish(ticket.consume(verifiedAt, now, now, user)
                     ? State.SUBMIT : State.END);
         }
         return state;

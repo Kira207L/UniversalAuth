@@ -56,13 +56,11 @@ object WakeReport {
     fun openDrawn() { drawn = SystemClock.elapsedRealtime() }
     fun matched(at: Long) { match = at }
     fun accepted(at: Long) { accepted = at }
-    fun swipeListening(native: Boolean, control: Boolean) {
-        result = "تم التعرّف. اسحب قبل انتهاء العدّاد"
-        swipeSupport = when {
-            native && control -> "استماع لحركة النظام مع زر السحب"
-            control -> "زر السحب متاح. إشارة النظام غير متاحة"
-            else -> "استماع لحركة النظام فقط"
-        }
+    fun swipeListening(native: Boolean) {
+        result = if (native) "تم التعرّف. اسحب شاشة القفل لأعلى خلال ٥ ثوانٍ من المطابقة"
+            else "تم التعرّف. اسحب لأعلى من الزر قبل انتهاء العدّاد"
+        swipeSupport = if (native) "السحب العادي من شاشة القفل"
+            else "زر السحب متاح. إشارة النظام غير متاحة"
     }
     fun swipeUnavailable(reason: String) {
         swipeSupport = "تعذّر الفتح بالسحب. $reason"
@@ -99,7 +97,9 @@ object WakeReport {
             interval("انتظار السحب بعد المطابقة", match, sent)
         }
         interval("من طلب الفتح إلى قبول واجهة النظام", sent, accepted)
-        interval("من قبول الطلب إلى أول حركة لذراع القفل", accepted, drawn)
+        if (drawn >= 0 && (accepted < 0 || drawn < accepted))
+            interval("من المطابقة إلى حركة الفتح في الكبسولة", match, drawn)
+        else interval("من قبول الطلب إلى أول حركة لذراع القفل", accepted, drawn)
         interval("من طلب الفتح إلى تأكيد النظام", sent, confirmed)
         if (drawn >= 0 && confirmed >= 0 && drawn < confirmed)
             interval("تقدّم بدء الحركة على التأكيد النهائي", drawn, confirmed)
